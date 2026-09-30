@@ -105,9 +105,10 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
     const surveyTarget = await isSurveyOpen(port);
 
     if (surveyTarget) {
-      const currentSignature = await getPageSignature(port, surveyTarget);
+      const rawSig = await getPageSignature(port, surveyTarget);
+      const currentSignature = (rawSig && rawSig.trim()) ? rawSig.trim() : `[empty_page:${surveyTarget.url}]`;
 
-      if (currentSignature && currentSignature === lastPageSignature) {
+      if (currentSignature === lastPageSignature) {
         repeatSignatureCount++;
         log(`Current page unchanged: "${currentSignature.slice(0, 60)}..." (attempt ${repeatSignatureCount})`);
 

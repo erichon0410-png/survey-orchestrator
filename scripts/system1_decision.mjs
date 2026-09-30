@@ -1030,7 +1030,7 @@ export function evaluateControls(harvested, persona = MEI_LIN_CHEN_PERSONA) {
   if (actionable.length === 0) {
     const textControl = controls.find((c) => (c.role === "textbox" || c.tag === "input") && !c.isSubmitOrNext);
     if (textControl) {
-      const qLower = (questionText || "").toLowerCase();
+      const qLower = `${questionText || ""} ${textControl.label || ""}`.toLowerCase();
       let textValue = null;
       let reason = null;
       if (/\b(zip|postal\s*code)\b/i.test(qLower)) {

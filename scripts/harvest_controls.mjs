@@ -28,6 +28,20 @@ export function getHarvestScript() {
       const txt = (parentLabel.innerText || parentLabel.textContent || "").trim();
       if (txt) return txt;
     }
+    if (el.id) {
+      try {
+        const siblingLabel = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+        if (siblingLabel) {
+          const txt = (siblingLabel.innerText || siblingLabel.textContent || "").trim();
+          if (txt) return txt;
+        }
+      } catch {}
+    }
+    const container = el.closest(".clickableCell, .fir-choice, label, [class*='card-outer'], [class*='option'], [class*='choice'], [class*='item']") || (el.type === "radio" || el.type === "checkbox" ? el.parentElement : null);
+    if (container) {
+      const txt = (container.innerText || container.textContent || "").trim();
+      if (txt) return txt.slice(0, 100);
+    }
     if (el.placeholder) return el.placeholder.trim();
     if (el.value && (el.type === "submit" || el.type === "button")) return el.value.trim();
     if (el.innerText && el.innerText.trim()) return el.innerText.trim().slice(0, 100);
@@ -67,9 +81,9 @@ export function getHarvestScript() {
     }
 
     let rect = el.getBoundingClientRect();
-    // Fallback for custom checkboxes / radio buttons styled off-screen (e.g. left: -9999px) or zero-sized
-    if (!isVisible || rect.width <= 0 || rect.height <= 0 || rect.left < 0 || rect.top < 0) {
-      const parent = el.closest(".clickableCell, .fir-choice, label") || (el.parentElement && (el.role === "radio" || type === "radio" || type === "checkbox") ? el.parentElement : null);
+    // Fallback for custom checkboxes / radio buttons styled off-screen (e.g. left: -9999px) or zero/micro-sized (e.g. 1x1px)
+    if (!isVisible || rect.width <= 10 || rect.height <= 10 || rect.left < 0 || rect.top < 0) {
+      const parent = el.closest(".clickableCell, .fir-choice, label, [class*='card-outer'], [class*='option'], [class*='choice'], [class*='item']") || (el.parentElement && (el.role === "radio" || type === "radio" || type === "checkbox") ? el.parentElement : null);
       if (parent) {
         const pRect = parent.getBoundingClientRect();
         if (pRect.width > 0 && pRect.height > 0 && pRect.left >= 0 && pRect.top >= 0) {
