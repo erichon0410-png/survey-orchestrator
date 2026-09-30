@@ -10,9 +10,10 @@
 
 import { execSync } from "node:child_process";
 
-const TARGET_PATTERNS = [
+export const TARGET_PATTERNS = [
   /fleet_supervisor\.mjs/,
   /survey_driver\.mjs/,
+  /autonomous_survey_loop\.mjs/,
   /codex exec/,
   /dsh.*--profile\s+headless/,
   /auto_fixer\.mjs/,
@@ -22,7 +23,7 @@ const TARGET_PATTERNS = [
   /context7/,
 ];
 
-const FLEET_CONTAINERS = [
+export const FLEET_CONTAINERS = [
   "SurveyCompleter-gmail-03",
   "SurveyCompleter-gmail-04",
   "SurveyCompleter-gmail-05",
@@ -30,19 +31,21 @@ const FLEET_CONTAINERS = [
   "SurveyCompleter-gmail-07",
 ];
 
-function getFleetProcesses() {
-  let psOutput = "";
-  try {
-    psOutput = execSync("ps -eo pid,ppid,args", { encoding: "utf8" });
-  } catch (e) {
-    return [];
+export function getFleetProcesses({ psOutput = null, currentPid = null } = {}) {
+  let output = psOutput;
+  if (output === null) {
+    try {
+      output = execSync("ps -eo pid,ppid,args", { encoding: "utf8" });
+    } catch (e) {
+      return [];
+    }
   }
 
-  const myPid = process.pid;
+  const myPid = currentPid !== null ? currentPid : process.pid;
   const myPpid = process.ppid;
   const matches = [];
 
-  for (const line of psOutput.split("\n")) {
+  for (const line of output.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     const parts = trimmed.match(/^(\d+)\s+(\d+)\s+(.+)$/);

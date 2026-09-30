@@ -17,30 +17,29 @@ function log(msg) {
   try { fs.appendFileSync(LOG_FILE, line + "\n"); } catch {}
 }
 
-log("Starting autonomous survey fleet deployment across all 5 ports...");
+log("Starting autonomous survey engine on presence departure...");
 
-// 1. Ensure all 5 docker containers are running
-const CONTAINERS = [
-  "SurveyCompleter-gmail-03",
-  "SurveyCompleter-gmail-04",
-  "SurveyCompleter-gmail-05",
-  "SurveyCompleter-gmail-06",
-  "SurveyCompleter-gmail-07",
+// 1. Ensure active container is running (strictly ports 3014 / 3013; never touch 3015-3017)
+export const ACTIVE_CONTAINERS = [
+  "SurveyCompleter-gmail-04", // port 3014 (Swagbucks)
 ];
 
-for (const container of CONTAINERS) {
+for (const container of ACTIVE_CONTAINERS) {
   try {
     const running = execSync(`docker inspect -f '{{.State.Running}}' ${container} 2>/dev/null || true`, { encoding: "utf-8" }).trim();
     if (running !== "true") {
       log(`Starting container ${container}...`);
       execSync(`docker start ${container}`, { timeout: 15000, stdio: "ignore" });
+      log(`Container ${container} started.`);
+    } else {
+      log(`Container ${container} is already running.`);
     }
   } catch (e) {
     log(`Warning checking container ${container}: ${e.message}`);
   }
 }
 
-// 2. Ensure bsk_relay is running
+// 2. Ensure bsk_relay is running so container browser extension can bridge to host
 try {
   const p = execSync("pgrep -f 'scripts/bsk_relay\\.mjs' || true", { encoding: "utf-8" }).trim();
   if (!p) {
@@ -50,38 +49,36 @@ try {
       child.unref();
       log(`Auto-started bsk relay daemon (PID ${child.pid})`);
     }
+  } else {
+    log(`bsk_relay is already active (PID ${p.split("\n")[0]}).`);
   }
 } catch (e) {
   log(`Warning checking bsk_relay: ${e.message}`);
 }
 
-// 3. Ensure supervisor daemon is running to maintain the fleet
+// 3. Launch autonomous survey loop on port 3014 (with System 1 fast-path, stealth cursor, and 5000 SB target)
 try {
-  let supPid = null;
-  const p = execSync("pgrep -f 'fleet_supervisor\\.mjs' || true", { encoding: "utf-8" }).trim();
-  if (p) {
-    const pids = p.split("\n").map(x => x.trim()).filter(Boolean);
-    if (pids.length > 0) supPid = pids[0];
-  }
-  if (!supPid) {
-    log("Supervisor not running. Launching start_supervisor.sh...");
-    execSync("bash scripts/start_supervisor.sh", { cwd: ROOT, timeout: 10000, stdio: "ignore" });
-    log("Supervisor started.");
+  const p = execSync("pgrep -f 'autonomous_survey_loop\\.mjs' || true", { encoding: "utf-8" }).trim();
+  if (!p) {
+    const loopScript = path.join(ROOT, "scripts", "autonomous_survey_loop.mjs");
+    const loopLog = path.join(LOGS_DIR, "autonomous_loop_3014.log");
+    const outFd = fs.openSync(loopLog, "a");
+    const targetSb = process.env.TARGET_SB || "5000";
+    const child = spawn("node", [loopScript, "3014"], {
+      cwd: ROOT,
+      detached: true,
+      stdio: ["ignore", outFd, outFd],
+      env: { ...process.env, TARGET_SB: targetSb },
+    });
+    child.unref();
+    log(`Launched autonomous survey loop on port 3014 (PID ${child.pid}, Target: ${targetSb} SB).`);
   } else {
-    log(`Supervisor is already active (PID ${supPid}).`);
+    const pids = p.split("\n").map(x => x.trim()).filter(Boolean);
+    log(`Autonomous survey loop is already running (PID ${pids.join(", ")}).`);
   }
 } catch (e) {
-  log(`Warning starting supervisor: ${e.message}`);
+  log(`Warning launching autonomous survey loop: ${e.message}`);
 }
 
-// 4. Deploy fleet survey agents across all 5 ports immediately
-try {
-  log("Deploying AI model survey agents via deploy_fleet.mjs...");
-  const deployOut = execSync("node scripts/deploy_fleet.mjs", { cwd: ROOT, encoding: "utf-8", timeout: 30000 });
-  log(`Deployment summary:\n${deployOut.trim()}`);
-} catch (e) {
-  log(`Error during deploy_fleet: ${e.message}`);
-}
-
-log("✅ All fleet survey agents deployed successfully.");
+log("✅ Presence departure survey starter completed successfully.");
 process.exit(0);

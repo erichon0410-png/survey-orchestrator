@@ -152,11 +152,14 @@ function appendSupervisorLog(obj) {
 }
 
 // --- process detection (fact 2): a line containing BOTH `codex exec` and the
-// exact substring `bound port <N>` in `ps -eo pid,args` output.
-function isPortAlive(port, psLines) {
+// exact substring `bound port <N>` in `ps -eo pid,args` output, OR
+// `autonomous_survey_loop.mjs <port>`.
+export function isPortAlive(port, psLines) {
   const needle = `bound port ${port}`;
   return psLines.some(
-    (line) => line.includes("codex exec") && line.includes(needle)
+    (line) =>
+      (line.includes("codex exec") && line.includes(needle)) ||
+      (line.includes("autonomous_survey_loop.mjs") && line.includes(String(port)))
   );
 }
 

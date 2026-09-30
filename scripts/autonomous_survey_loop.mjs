@@ -13,7 +13,7 @@ import { stealthClick } from "./stealth_mouse.mjs";
 import { readSwagbucksBalance } from "./read_balance.mjs";
 
 const WS = "/home/erich/workspace/survey-orchestrator";
-const TARGET_SB = parseInt(process.env.TARGET_SB || "4330", 10);
+const TARGET_SB = parseInt(process.env.TARGET_SB || "5000", 10);
 const BASELINE_SB = 4230;
 
 function log(msg, detail = null) {
