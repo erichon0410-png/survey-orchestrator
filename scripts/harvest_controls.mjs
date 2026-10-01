@@ -118,7 +118,7 @@ export function getHarvestScript() {
 
     const safeId = el.id ? (window.CSS && CSS.escape ? "#" + CSS.escape(el.id) : '[id="' + el.id.replace(/"/g, '\\"') + '"]') : "";
     const safeName = el.name ? tag + '[name="' + el.name.replace(/"/g, '\\"') + '"]' : "";
-    const safeCls = clsStr ? "." + clsStr.trim().split(/\s+/).filter(c => c && !c.includes(":")).join(".") : "";
+    const safeCls = clsStr ? "." + clsStr.trim().split(/\\s+/).filter(c => c && !c.includes(":") && !c.includes("[") && !c.includes("]")).join(".") : "";
     const elSelector = safeId || safeName || safeCls;
 
     if (disabled) {
@@ -308,7 +308,7 @@ export function getHarvestScript() {
     const isVis = container ? (window.getComputedStyle(container).display !== "none" && window.getComputedStyle(container).visibility !== "hidden" && container.getBoundingClientRect().height > 10) : true;
     if (!isVis) continue;
     const titleEl = container ? container.querySelector("legend, .sg-question-title, [class*='question-title'], h1, h2, h3, h4, label") : null;
-    let title = (titleEl ? (titleEl.innerText || titleEl.textContent || "") : (sel.getAttribute("aria-label") || "")).replace(/This question is required\.?/gi, "").trim().replace(/\s+/g, " ");
+    let title = (titleEl ? (titleEl.innerText || titleEl.textContent || "") : (sel.getAttribute("aria-label") || "")).replace(/This question is required\.?/gi, "").trim().replace(/\\s+/g, " ");
     let rect = sel.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
       const parent = sel.parentElement;

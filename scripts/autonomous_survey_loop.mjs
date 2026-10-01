@@ -5,6 +5,10 @@
 
 import fs from "node:fs";
 import path from "node:path";
+
+process.on("unhandledRejection", (err) => console.error("[unhandledRejection]", err));
+process.on("uncaughtException", (err) => console.error("[uncaughtException]", err));
+
 import { tryExecuteFastPath, selectSurveyTarget, withCDPSession } from "./system1_runner.mjs";
 import { autoLaunchDashboardSurvey, isDashboardPage } from "./dashboard_launcher.mjs";
 import { detectAndDismissStallModals } from "./auto_fixer.mjs";
@@ -155,6 +159,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
         if (fastRes && fastRes.handled) {
           questionsAnswered++;
+          repeatSignatureCount = 0;
           log(`Handled question ${questionsAnswered}: "${fastRes.optionClicked || fastRes.decision?.type}" (paced ${fastRes.pacedMs}ms)`);
           await new Promise((r) => setTimeout(r, 2000)); // Allow DOM transition
           continue;
@@ -164,6 +169,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         const interstitialClicked = await handleInterstitialIfAny(port, surveyTarget);
         if (interstitialClicked) {
           questionsAnswered++;
+          repeatSignatureCount = 0;
           await new Promise((r) => setTimeout(r, 2000));
           continue;
         }

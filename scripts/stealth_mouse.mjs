@@ -241,7 +241,34 @@ export async function stealthClick(send, target, options = {}) {
           const tgtY = ${JSON.stringify(targetY)};
 
           if (sel) {
-            try { el = document.querySelector(sel); } catch {}
+            try {
+              const matched = Array.from(document.querySelectorAll(sel));
+              if (matched.length === 1) {
+                el = matched[0];
+              } else if (matched.length > 1) {
+                if (lbl) {
+                  const cleanLbl = lbl.trim().toLowerCase();
+                  el = matched.find(m => {
+                    const t = (m.innerText || m.textContent || m.value || m.getAttribute('aria-label') || '').trim().toLowerCase();
+                    return t === cleanLbl;
+                  }) || null;
+                }
+                if (!el && typeof tgtX === 'number' && typeof tgtY === 'number') {
+                  let bestDist = Infinity;
+                  matched.forEach(m => {
+                    const r = m.getBoundingClientRect();
+                    const cx = r.left + r.width / 2;
+                    const cy = r.top + r.height / 2;
+                    const d = Math.hypot(cx - tgtX, cy - tgtY);
+                    if (d < bestDist) {
+                      bestDist = d;
+                      el = m;
+                    }
+                  });
+                }
+                if (!el) el = matched[0];
+              }
+            } catch {}
           }
           if (!el && typeof tgtX === 'number' && typeof tgtY === 'number' && tgtX > 0 && tgtY > 0) {
             if (tgtY > window.innerHeight) {
@@ -251,7 +278,7 @@ export async function stealthClick(send, target, options = {}) {
           }
           if (!el && lbl) {
             const cleanLbl = lbl.trim().toLowerCase();
-            const candidates = Array.from(document.querySelectorAll('button, a, label, input, [role="button"], [role="radio"], [role="checkbox"], .clickableCell, .fir-choice'));
+            const candidates = Array.from(document.querySelectorAll('button, a, label, input, [role="button"], [role="radio"], [role="checkbox"], .clickableCell, .fir-choice, .matrix__answer, .answer, [class*="answer"]'));
             el = candidates.find(c => {
               const t = (c.innerText || c.textContent || c.value || c.getAttribute('aria-label') || '').trim().toLowerCase();
               return t === cleanLbl || (cleanLbl.length > 3 && t.includes(cleanLbl));
@@ -389,7 +416,7 @@ export async function stealthClick(send, target, options = {}) {
         if (selStr) {
           try { el = document.querySelector(selStr); } catch {}
           if (!el && selStr.startsWith(".")) {
-            try { el = document.querySelector("." + selStr.replace(/^\./, "").trim().split(/\s+/).join(".")); } catch {}
+            try { el = document.querySelector("." + selStr.replace(/^\./, "").trim().split(/\\s+/).join(".")); } catch {}
           }
         }
         if (!el && ${destPt.x} > 0 && ${destPt.y} > 0) {
