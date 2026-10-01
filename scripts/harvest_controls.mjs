@@ -104,15 +104,16 @@ export function getHarvestScript() {
     const value = el.value || "";
     const disabled = el.disabled || el.getAttribute("aria-disabled") === "true";
     const clsStr = typeof el.className === "string" ? el.className.trim() : (typeof el.className?.baseVal === "string" ? el.className.baseVal.trim() : "");
-    const isBack = /\b(back|prev|previous)\b/i.test(label) || /\b(back|prev)\b/i.test(clsStr) || label === "<" || /back/i.test(el.id || "");
+    const isBack = /\\b(back|prev|previous)\\b/i.test(label) || /\\b(back|prev)\\b/i.test(clsStr) || label === "<" || /back/i.test(el.id || "");
+    const isInHeaderOrNav = !!el.closest("header, nav, #header, #sbHeader, [role='navigation'], [class*='header'], [class*='navbar'], [class*='menu']");
     const isButtonLike = role === "button" || tag === "button" || (tag === "input" && (type === "submit" || type === "button")) || role === "link" || tag === "a";
     const isNotOptionOrInput = role !== "radio" && type !== "radio" && role !== "checkbox" && type !== "checkbox" && role !== "textbox" && tag !== "textarea";
-    const isSubmitOrNext = isButtonLike && isNotOptionOrInput && !isBack && (
-      (label.length <= 40 && /\b(next|continue|submit|proceed|forward|done|finish)\b/i.test(label)) ||
-      /^[➔→>»▶\s]+$/.test(label) ||
-      /\b(next|continue|arrow|submit|forward)\b/i.test(clsStr) ||
-      /\b(next|continue|submit|forward)\b/i.test(el.id || "") ||
-      (type === "submit" && !isBack)
+    const isSubmitOrNext = isButtonLike && isNotOptionOrInput && !isBack && !isInHeaderOrNav && (
+      (label.length <= 40 && /\\b(next|continue|submit|proceed|forward|done|finish)\\b/i.test(label)) ||
+      /^[➔→>»▶\\s]+$/.test(label) ||
+      /\\b(next|continue|arrow|submit|forward)\\b/i.test(clsStr) ||
+      /\\b(next|continue|submit|forward)\\b/i.test(el.id || "") ||
+      (type === "submit" && !/^(shop|search|earn|menu|cancel|close|help|support|faq|more)$/i.test(label.trim()))
     );
 
     const safeId = el.id ? (window.CSS && CSS.escape ? "#" + CSS.escape(el.id) : '[id="' + el.id.replace(/"/g, '\\"') + '"]') : "";
