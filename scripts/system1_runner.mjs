@@ -255,9 +255,21 @@ async function runFastPath(send, options = {}) {
           const sel = groupDecision.targetControl.selector;
           await send("Runtime.evaluate", {
             expression: `(() => {
-              let inp = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : `null`};
+              let inp = null;
+              try {
+                inp = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : `null`};
+              } catch (e) {}
+              if (!inp && ${JSON.stringify(groupDecision.targetControl?.id || "")}) {
+                inp = document.getElementById(${JSON.stringify(groupDecision.targetControl?.id || "")});
+              }
+              if (!inp && ${JSON.stringify(groupDecision.targetControl?.name || "")}) {
+                inp = document.querySelector('input[name="' + ${JSON.stringify(groupDecision.targetControl?.name || "")} + '"], textarea[name="' + ${JSON.stringify(groupDecision.targetControl?.name || "")} + '"]');
+              }
               if (!inp && ${JSON.stringify(groupDecision.targetControl.x)} > 0) inp = document.elementFromPoint(${groupDecision.targetControl.x}, ${groupDecision.targetControl.y});
-              if (!inp) inp = document.querySelector('input[type=text], input:not([type=hidden]):not([type=radio]):not([type=checkbox]), textarea');
+              if (inp && (inp.tagName !== "INPUT" && inp.tagName !== "TEXTAREA")) {
+                inp = inp.querySelector("input, textarea") || inp.closest("form, .question, [class*='question']")?.querySelector("input:not([type=hidden]):not([type=submit]):not([type=button]), textarea");
+              }
+              if (!inp) inp = document.querySelector('input[type=text], input[type=number], input:not([type=hidden]):not([type=radio]):not([type=checkbox]):not([type=submit]):not([type=button]), textarea');
               if (!inp) return false;
               inp.focus();
               const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
@@ -421,9 +433,21 @@ async function runFastPath(send, options = {}) {
     console.log(`[fastpath] Entering text: "${textVal}"`);
     await send("Runtime.evaluate", {
       expression: `(() => {
-        let inp = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : `null`};
+        let inp = null;
+        try {
+          inp = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : `null`};
+        } catch (e) {}
+        if (!inp && ${JSON.stringify(targetControl.id || "")}) {
+          inp = document.getElementById(${JSON.stringify(targetControl.id || "")});
+        }
+        if (!inp && ${JSON.stringify(targetControl.name || "")}) {
+          inp = document.querySelector('input[name="' + ${JSON.stringify(targetControl.name || "")} + '"], textarea[name="' + ${JSON.stringify(targetControl.name || "")} + '"]');
+        }
         if (!inp && ${JSON.stringify(targetControl.x)} > 0) inp = document.elementFromPoint(${targetControl.x}, ${targetControl.y});
-        if (!inp) inp = document.querySelector('input[type=text], input:not([type=hidden]):not([type=radio]):not([type=checkbox]), textarea');
+        if (inp && (inp.tagName !== "INPUT" && inp.tagName !== "TEXTAREA")) {
+          inp = inp.querySelector("input, textarea") || inp.closest("form, .question, [class*='question']")?.querySelector("input:not([type=hidden]):not([type=submit]):not([type=button]), textarea");
+        }
+        if (!inp) inp = document.querySelector('input[type=text], input[type=number], input:not([type=hidden]):not([type=radio]):not([type=checkbox]):not([type=submit]):not([type=button]), textarea');
         if (!inp) return false;
         inp.focus();
         const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;

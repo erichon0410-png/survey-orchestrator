@@ -103,14 +103,21 @@ export function getHarvestScript() {
     const value = el.value || "";
     const disabled = el.disabled || el.getAttribute("aria-disabled") === "true";
     const clsStr = typeof el.className === "string" ? el.className.trim() : (typeof el.className?.baseVal === "string" ? el.className.baseVal.trim() : "");
-    const isBack = /\\b(back|prev|previous)\\b/i.test(label) || /\\b(back|prev)\\b/i.test(clsStr) || label === "<" || /back/i.test(el.id || "");
-    const isSubmitOrNext = !isBack && (
-      /next|continue|submit|proceed|forward|done|finish/i.test(label) ||
-      /^[➔→>»▶\\s]+$/.test(label) ||
-      /next|continue|arrow|submit|forward/i.test(clsStr) ||
-      /next|continue|submit|forward/i.test(el.id || "") ||
+    const isBack = /\b(back|prev|previous)\b/i.test(label) || /\b(back|prev)\b/i.test(clsStr) || label === "<" || /back/i.test(el.id || "");
+    const isButtonLike = role === "button" || tag === "button" || (tag === "input" && (type === "submit" || type === "button")) || role === "link" || tag === "a";
+    const isNotOptionOrInput = role !== "radio" && type !== "radio" && role !== "checkbox" && type !== "checkbox" && role !== "textbox" && tag !== "textarea";
+    const isSubmitOrNext = isButtonLike && isNotOptionOrInput && !isBack && (
+      (label.length <= 40 && /\b(next|continue|submit|proceed|forward|done|finish)\b/i.test(label)) ||
+      /^[➔→>»▶\s]+$/.test(label) ||
+      /\b(next|continue|arrow|submit|forward)\b/i.test(clsStr) ||
+      /\b(next|continue|submit|forward)\b/i.test(el.id || "") ||
       (type === "submit" && !isBack)
     );
+
+    const safeId = el.id ? (window.CSS && CSS.escape ? "#" + CSS.escape(el.id) : '[id="' + el.id.replace(/"/g, '\\"') + '"]') : "";
+    const safeName = el.name ? tag + '[name="' + el.name.replace(/"/g, '\\"') + '"]' : "";
+    const safeCls = clsStr ? "." + clsStr.trim().split(/\s+/).filter(c => c && !c.includes(":")).join(".") : "";
+    const elSelector = safeId || safeName || safeCls;
 
     if (disabled) {
       if (isSubmitOrNext) {
@@ -119,6 +126,8 @@ export function getHarvestScript() {
           label: label || "Continue",
           tag,
           type,
+          id: el.id || "",
+          name: el.name || "",
           x: Math.round(rect.left + rect.width / 2),
           y: Math.round(rect.top + rect.height / 2),
           left: Math.round(rect.left),
@@ -129,7 +138,7 @@ export function getHarvestScript() {
           checked,
           value,
           disabled: true,
-          selector: el.id ? "#" + el.id : (el.name ? tag + '[name="' + el.name + '"]' : (clsStr ? "." + clsStr.trim().split(/\\s+/).filter(c => c && !c.includes(":")).join(".") : "")),
+          selector: elSelector,
           isSubmitOrNext: true,
         });
       }
@@ -144,6 +153,8 @@ export function getHarvestScript() {
       label,
       tag,
       type,
+      id: el.id || "",
+      name: el.name || "",
       x,
       y,
       left: Math.round(rect.left),
@@ -153,7 +164,7 @@ export function getHarvestScript() {
       isCenter: true,
       checked,
       value,
-      selector: el.id ? "#" + el.id : (el.name ? tag + '[name="' + el.name + '"]' : (clsStr ? "." + clsStr.trim().split(/\\s+/).filter(c => c && !c.includes(":")).join(".") : "")),
+      selector: elSelector,
       isSubmitOrNext,
     });
   }
@@ -177,7 +188,7 @@ export function getHarvestScript() {
     const isAria = r.getAttribute("role") === "radio";
     const gridRow = r.closest("tr, [role='row'], .cf-grid__row, .cf-desktop-grid__answer, [class*='grid__answer'], [class*='grid-row'], [class*='table-layout__row']");
     const container = gridRow || r.closest("fieldset, .sg-question, .QuestionOuter, .cf-question, [class*='question-container'], [class*='question-wrapper']") || r.closest("[role='radiogroup']") || r.closest("form > div");
-    const name = (gridRow && r.id ? r.id.replace(/_[0-9]+_control$/, "") : (r.name || (container && container.id ? container.id : (isAria ? (r.id ? r.id.replace(/_[0-9]+_control$/, "") : "aria_radiogroup") : "unnamed"))));
+    const name = r.name || (gridRow && r.id ? r.id.replace(/_[0-9]+_control$/, "").replace(/~[0-9]+$/, "") : (container && container.id ? container.id : (isAria ? (r.id ? r.id.replace(/_[0-9]+_control$/, "").replace(/~[0-9]+$/, "") : "aria_radiogroup") : "unnamed")));
     if (!radioMap.has(name)) {
       const isVis = container ? (window.getComputedStyle(container).display !== "none" && window.getComputedStyle(container).visibility !== "hidden" && container.getBoundingClientRect().height > 10) : true;
       let title = "";
@@ -418,9 +429,9 @@ export async function harvestControls(send) {
   const raw = res?.result?.value;
   const controls = Array.isArray(raw) ? raw : (raw?.controls || []);
   const question = typeof raw?.question === "string" ? raw.question : "";
-  const nextButton = controls.find((c) => c.isSubmitOrNext && !c.disabled && !/(back|prev|previous)/i.test(c.label || "") && (c.role === "button" || c.tag === "button" || c.tag === "input")) ||
-                     controls.find((c) => c.isSubmitOrNext && !/(back|prev|previous)/i.test(c.label || "") && (c.role === "button" || c.tag === "button" || c.tag === "input")) ||
-                     controls.find((c) => c.isSubmitOrNext && !/(back|prev|previous)/i.test(c.label || "")) || null;
+  const isRealButton = (c) => c && (c.role === "button" || c.tag === "button" || (c.tag === "input" && (c.type === "submit" || c.type === "button")));
+  const nextButton = controls.find((c) => c.isSubmitOrNext && !c.disabled && isRealButton(c)) ||
+                     controls.find((c) => c.isSubmitOrNext && isRealButton(c)) || null;
   const radios = controls.filter((c) => c.role === "radio");
   const checkboxes = controls.filter((c) => c.role === "checkbox");
   const inputs = controls.filter((c) => c.role === "textbox");
