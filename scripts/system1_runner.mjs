@@ -152,10 +152,11 @@ export async function clickAndVerifyControl(send, ctrl, options = {}) {
       const verifyRes = await send("Runtime.evaluate", {
         expression: `(() => {
           const sel = ${JSON.stringify(ctrl.selector)};
-          let el = sel ? document.querySelector(sel) : null;
+          let el = null;
+          try { el = sel ? document.querySelector(sel) : null; } catch {}
           if (!el && ${JSON.stringify(ctrl.x)} > 0) el = document.elementFromPoint(${ctrl.x}, ${ctrl.y});
           if (!el) return { checked: false, notFound: true };
-          const isChecked = !!el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected");
+          const isChecked = !!(el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected") || el.classList.contains("answerClick") || el.classList.contains("selected"));
           if (!isChecked) {
             const lblFor = ${JSON.stringify(ctrl.id || "")} ? (document.querySelector('label[for="' + ${JSON.stringify(ctrl.id || "")} + '"]') || (window.CSS && CSS.escape ? document.querySelector('label[for="' + CSS.escape(${JSON.stringify(ctrl.id || "")}) + '"]') : null)) : null;
             if (lblFor) {
@@ -173,7 +174,7 @@ export async function clickAndVerifyControl(send, ctrl, options = {}) {
             if (textEl) {
               textEl.click();
             }
-            const recheck = !!((rawInp && rawInp.checked) || (el && (el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected"))));
+            const recheck = !!((rawInp && rawInp.checked) || (el && (el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected") || el.classList.contains("answerClick") || el.classList.contains("selected"))));
             return { checked: recheck, escalated: true };
           }
           return { checked: isChecked, escalated: false };
