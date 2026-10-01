@@ -147,7 +147,7 @@ export async function withCDPSession(port, options = {}, fn) {
 
 export async function clickAndVerifyControl(send, ctrl, options = {}) {
   await stealthClick(send, ctrl, { ...options, isIframe: options.isIframe });
-  if (ctrl && (ctrl.role === "checkbox" || ctrl.role === "radio" || ctrl.type === "checkbox" || ctrl.type === "radio")) {
+  if (ctrl && (ctrl.role === "checkbox" || ctrl.role === "radio" || ctrl.type === "checkbox" || ctrl.type === "radio" || ctrl.tag === "div" || ctrl.role === "button" || ctrl.role === "option")) {
     try {
       const verifyRes = await send("Runtime.evaluate", {
         expression: `(() => {
@@ -155,8 +155,13 @@ export async function clickAndVerifyControl(send, ctrl, options = {}) {
           let el = null;
           try { el = sel ? document.querySelector(sel) : null; } catch {}
           if (!el && ${JSON.stringify(ctrl.x)} > 0) el = document.elementFromPoint(${ctrl.x}, ${ctrl.y});
+          if (!el && ${JSON.stringify(ctrl.label || "")}) {
+            const clean = ${JSON.stringify(ctrl.label || "")}.trim().toLowerCase();
+            const candidates = Array.from(document.querySelectorAll('.matrix__answer, .answer, [role="radio"], [role="button"], label, input'));
+            el = candidates.find(c => (c.innerText || c.textContent || '').trim().toLowerCase() === clean);
+          }
           if (!el) return { checked: false, notFound: true };
-          const isChecked = !!(el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected") || el.classList.contains("answerClick") || el.classList.contains("selected"));
+          const isChecked = !!(el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected") || el.classList.contains("answerClick") || el.classList.contains("answer--click") || el.classList.contains("selected") || el.querySelector('.answer--click, .answerClick'));
           if (!isChecked) {
             const lblFor = ${JSON.stringify(ctrl.id || "")} ? (document.querySelector('label[for="' + ${JSON.stringify(ctrl.id || "")} + '"]') || (window.CSS && CSS.escape ? document.querySelector('label[for="' + CSS.escape(${JSON.stringify(ctrl.id || "")}) + '"]') : null)) : null;
             if (lblFor) {
@@ -173,8 +178,10 @@ export async function clickAndVerifyControl(send, ctrl, options = {}) {
             const textEl = lblId ? document.getElementById(lblId) : (el ? (el.closest('.cf-checkbox-answer, .cf-radio-answer, .cf-list__item, label')?.querySelector('.cf-checkbox-answer__text, .cf-radio-answer__text, [class*="text"], label') || el.closest('label')) : null);
             if (textEl) {
               textEl.click();
+            } else if (typeof el.click === "function") {
+              el.click();
             }
-            const recheck = !!((rawInp && rawInp.checked) || (el && (el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected") || el.classList.contains("answerClick") || el.classList.contains("selected"))));
+            const recheck = !!((rawInp && rawInp.checked) || (el && (el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected") || el.classList.contains("answerClick") || el.classList.contains("answer--click") || el.classList.contains("selected") || el.querySelector('.answer--click, .answerClick'))));
             return { checked: recheck, escalated: true };
           }
           return { checked: isChecked, escalated: false };
