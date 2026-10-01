@@ -83,7 +83,8 @@ export function getHarvestScript() {
     let rect = el.getBoundingClientRect();
     // Fallback for custom checkboxes / radio buttons styled off-screen (e.g. left: -9999px) or zero/micro-sized (e.g. 1x1px)
     if (!isVisible || rect.width <= 10 || rect.height <= 10 || rect.left < 0 || rect.top < 0) {
-      const parent = el.closest(".clickableCell, .fir-choice, label, [class*='card-outer'], [class*='option'], [class*='choice'], [class*='item']") || (el.parentElement && (el.role === "radio" || type === "radio" || type === "checkbox") ? el.parentElement : null);
+      const lbl = el.id ? (document.querySelector('label[for="' + CSS.escape(el.id) + '"]') || document.querySelector('label[for="' + el.id + '"]')) : null;
+      const parent = lbl || el.closest("label, [class*='option'], [class*='choice'], [class*='item'], .fir-choice, .clickableCell, [class*='card-outer']") || (el.parentElement && (el.role === "radio" || type === "radio" || type === "checkbox") ? el.parentElement : null);
       if (parent) {
         const pRect = parent.getBoundingClientRect();
         if (pRect.width > 0 && pRect.height > 0 && pRect.left >= 0 && pRect.top >= 0) {
@@ -221,7 +222,7 @@ export function getHarvestScript() {
     }
     const sel = r.id ? "#" + CSS.escape(r.id) : (lbl && lbl.getAttribute && lbl.getAttribute('for') ? 'label[for="' + CSS.escape(r.id) + '"]' : (r.name ? 'input[name="' + CSS.escape(r.name) + '"][value="' + CSS.escape(r.value) + '"]' : ""));
     let rect = r.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
+    if (rect.width <= 0 || rect.height <= 0 || rect.left < 0) {
       const parent = lbl || r.parentElement;
       if (parent) rect = parent.getBoundingClientRect();
     }

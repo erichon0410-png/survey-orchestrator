@@ -157,13 +157,24 @@ export async function clickAndVerifyControl(send, ctrl, options = {}) {
           if (!el) return { checked: false, notFound: true };
           const isChecked = !!el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected");
           if (!isChecked) {
-            const lblId = el.getAttribute("aria-labelledby");
-            const textEl = lblId ? document.getElementById(lblId) : (el.closest('.cf-checkbox-answer, .cf-radio-answer, .cf-list__item, label')?.querySelector('.cf-checkbox-answer__text, .cf-radio-answer__text, [class*="text"], label') || el.closest('label'));
+            const lblFor = ${JSON.stringify(ctrl.id || "")} ? (document.querySelector('label[for="' + ${JSON.stringify(ctrl.id || "")} + '"]') || (window.CSS && CSS.escape ? document.querySelector('label[for="' + CSS.escape(${JSON.stringify(ctrl.id || "")}) + '"]') : null)) : null;
+            if (lblFor) {
+              lblFor.click();
+            }
+            const rawInp = ${JSON.stringify(ctrl.id || "")} ? document.getElementById(${JSON.stringify(ctrl.id || "")}) : null;
+            if (rawInp && (rawInp.tagName === "INPUT" || rawInp.type === "radio" || rawInp.type === "checkbox")) {
+              rawInp.click();
+              rawInp.checked = true;
+              rawInp.dispatchEvent(new Event("input", { bubbles: true }));
+              rawInp.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+            const lblId = el ? el.getAttribute("aria-labelledby") : null;
+            const textEl = lblId ? document.getElementById(lblId) : (el ? (el.closest('.cf-checkbox-answer, .cf-radio-answer, .cf-list__item, label')?.querySelector('.cf-checkbox-answer__text, .cf-radio-answer__text, [class*="text"], label') || el.closest('label')) : null);
             if (textEl) {
               textEl.click();
-              const recheck = !!el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected");
-              return { checked: recheck, escalated: true };
             }
+            const recheck = !!((rawInp && rawInp.checked) || (el && (el.checked || el.getAttribute("aria-checked") === "true" || el.classList.contains("cf-selected"))));
+            return { checked: recheck, escalated: true };
           }
           return { checked: isChecked, escalated: false };
         })()`,
