@@ -49,7 +49,9 @@ export function selectSurveyTarget(targets, options = {}) {
         const low = (t.url || "").toLowerCase();
         if (low.includes("recaptcha") || low.includes("doubleclick") || low.includes("googlesyndication") ||
             low.includes("service-worker") || low.includes("amazon") || low.includes("adsystem") ||
-            low.includes("rokt.com") || low.includes("facebook.com") || low.includes("criteo")) {
+            low.includes("rokt.com") || low.includes("facebook.com") || low.includes("criteo") ||
+            low.includes("disneyplus") || low.includes("microad") || low.includes("impact.com") ||
+            low.includes("target.com") || low.includes("walmart.com") || low.includes("netflix.com")) {
           return false;
         }
         return low.includes("prescreener") || low.includes("survey") || low.includes("screener") ||

@@ -1148,10 +1148,13 @@ export function formatPersonaState(persona = MEI_LIN_CHEN_PERSONA) {
  * @returns {Promise<Object>}
  */
 export function normalizeUnslothModel(model) {
-  if (!model) return "ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF";
+  if (!model) return "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF";
   const m = String(model).trim();
   if (/swift.*qwen/i.test(m) || m.toLowerCase() === "swift") {
     return "ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF";
+  }
+  if (/huihui/i.test(m)) {
+    return "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF";
   }
   return m;
 }
@@ -1160,7 +1163,7 @@ export async function queryUnslothSystemOne(state, questions, options = {}) {
   const baseUrl = options.baseUrl || process.env.UNSLOTH_STUDIO_BASE_URL || "http://tank.tail576f3e.ts.net:8888";
   const apiKey = options.apiKey || process.env.UNSLOTH_STUDIO_API_KEY || "sk-unsloth-3806b3388ca2c8f925f8a2a7aeb78445";
   const systemOneModel = options.systemOneModel || process.env.UNSLOTH_SYSTEMONE_MODEL || "laya-english";
-  const chatModel = normalizeUnslothModel(options.chatModel || options.model || process.env.UNSLOTH_CHAT_MODEL || "ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF");
+  const chatModel = normalizeUnslothModel(options.chatModel || options.model || process.env.UNSLOTH_CHAT_MODEL || "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF");
   const timeoutMs = options.timeoutMs ?? 60000;
 
   const questionKey = Object.keys(questions)[0] || "q";

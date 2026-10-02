@@ -29,6 +29,33 @@ function log(msg, detail = null) {
   }
 }
 
+const NON_SURVEY_DOMAINS = [
+  "disneyplus.com",
+  "amazon.com",
+  "microad.jp",
+  "doubleclick.net",
+  "googlesyndication.com",
+  "rokt.com",
+  "apps.rokt.com",
+  "impact.com",
+  "target.com",
+  "walmart.com",
+  "apple.com",
+  "netflix.com",
+  "hulu.com",
+  "spotify.com",
+  "youtube.com",
+  "facebook.com",
+  "twitter.com",
+  "x.com",
+  "instagram.com",
+  "tiktok.com",
+  "adroll.com",
+  "criteo.com",
+  "bing.com",
+  "google.com"
+];
+
 async function isSurveyOpen(port) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/cdp/json`, { signal: AbortSignal.timeout(4000) });
@@ -37,6 +64,16 @@ async function isSurveyOpen(port) {
     const surveyTarget = selectSurveyTarget(list);
     if (!surveyTarget || !surveyTarget.url) return false;
     const u = surveyTarget.url.toLowerCase();
+
+    // Auto-close known non-survey redirect / affiliate offer pages
+    if (NON_SURVEY_DOMAINS.some((d) => u.includes(d))) {
+      log(`Detected non-survey offer/ad redirect: ${surveyTarget.url}. Auto-closing tab.`);
+      if (surveyTarget.id) {
+        await fetch(`http://127.0.0.1:${port}/cdp/json/close/${surveyTarget.id}`).catch(() => {});
+      }
+      return false;
+    }
+
     if (!u.includes("prescreener") &&
         (u.includes("swagbucks.com/surveys") || u.includes("swagbucks.com/dashboard") ||
          u.includes("surveyjunkie.com/surveys") || u.includes("surveyjunkie.com/dashboard"))) {
@@ -114,14 +151,27 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
       if (currentSignature === lastPageSignature) {
         repeatSignatureCount++;
-        log(`Current page unchanged: "${currentSignature.slice(0, 60)}..." (attempt ${repeatSignatureCount})`);
+        log(`Current page unchanged: "${currentSignature.slice(0, 60)}..." (attempt ${repeatSignatureCount}/40)`);
 
         if (repeatSignatureCount === 4) {
           log(`Stall detected on question "${currentSignature.slice(0, 60)}...". Invoking modal unstuck & recovery.`);
           await detectAndDismissStallModals(port);
           await new Promise((r) => setTimeout(r, 2000));
-        } else if (repeatSignatureCount >= 7) {
-          log(`Dead page / persistent stall detected (attempt ${repeatSignatureCount}). Recovering tab...`);
+        } else if (repeatSignatureCount === 8) {
+          log(`Attempting progressive viewport scroll to reveal hidden submit/next controls...`);
+          await withCDPSession(port, { target: surveyTarget }, async (send) => {
+            await send("Runtime.evaluate", { expression: "window.scrollBy(0, 350)" });
+          }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 2000));
+        } else if (repeatSignatureCount === 16) {
+          log(`Extended stall. Dismissing any cookie/consent dialogs and scrolling to bottom...`);
+          await detectAndDismissStallModals(port);
+          await withCDPSession(port, { target: surveyTarget }, async (send) => {
+            await send("Runtime.evaluate", { expression: "window.scrollTo(0, document.body.scrollHeight)" });
+          }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 2000));
+        } else if (repeatSignatureCount >= 40) {
+          log(`Dead page / persistent stall detected (attempt ${repeatSignatureCount}/40, >2.5m). Recovering tab...`);
           try {
             const listRes = await fetch(`http://127.0.0.1:${port}/cdp/json`);
             const allTargets = (await listRes.json()).filter(t => t.type === "page" || !t.type);
