@@ -30,6 +30,33 @@ function log(msg, detail = null) {
   }
 }
 
+/**
+ * Build a smart vision instruction that prioritizes form fields over Continue.
+ * The model must click/fill the FIRST unanswered question element, NOT the submit button.
+ */
+function buildVisionInstruction(fastRes, pageSignature) {
+  // If Laya gave us a specific instruction (e.g. 'type "04" in field labeled "Month"'), use it
+  if (fastRes?.instruction && fastRes.instruction.length > 10) {
+    return fastRes.instruction;
+  }
+
+  const question = (pageSignature || "").slice(0, 80);
+
+  // Build instruction based on what we know about the page
+  if (/born|birth|date of birth/i.test(question)) {
+    return `Find the first empty text input field on this form (likely labeled "Month" or part of a date picker) and click inside it to focus it`;
+  }
+  if (/what words|associat|list|name three|write/i.test(question)) {
+    return `Find the first empty text input or textarea on this survey page and click inside it to type an answer`;
+  }
+  if (/which|select|choose|pick/i.test(question)) {
+    return `Find the first radio button or selection option on this survey question and click it to select it`;
+  }
+
+  // Generic fallback: find the first interactive form element, NOT the continue/submit button
+  return `Find the first unanswered form field (radio button, checkbox, text input, or dropdown) on this survey page — do NOT click any button labeled "Continue", "Next", "Submit", or "See Results". Click the first answer option or empty input field`;
+}
+
 const NON_SURVEY_DOMAINS = [
   "disneyplus.com",
   "amazon.com",
@@ -230,6 +257,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         // Vision escalation: try Vocaela grounding before giving up
         const noPlan = !fastRes || fastRes.handled === false;
         const repeated = repeatSignatureCount >= 2;
+        log(`[debug] vision check: noPlan=${noPlan} repeated=${repeated} attempts=${visionAttemptsForCurrentPage}/5`);
         const visionState = {
           noPlan,
           repeated,
@@ -240,15 +268,19 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         if (shouldUseVision(visionState)) {
           visionAttemptsForCurrentPage++;
           log(`Escalating to vision grounder (noPlan=${noPlan}, repeated=${repeated})...`);
+
+          // Build a smart instruction: prioritize form fields over Continue
+          const visionInstruction = buildVisionInstruction(fastRes, currentSignature);
+          log(`[vision] Instruction: "${visionInstruction}"`);
+
           const visionResult = await withCDPSession(port, { target: surveyTarget }, async (send) => {
-            return await captureAndGround(send, fastRes?.instruction || "click the next or continue button");
+            return await captureAndGround(send, visionInstruction);
           });
 
           if (visionResult) {
             log(`Vision grounded: ${visionResult.action} at [${visionResult.coordinate}]`);
-            const instruction = fastRes?.instruction || "click the next or continue button";
             // Extract text to type if instruction is a "type" action
-            const typeMatch = instruction.match(/^type "([^"]*)"/);
+            const typeMatch = visionInstruction.match(/^type "([^"]*)"/);
             const textToType = typeMatch ? typeMatch[1] : null;
 
             await withCDPSession(port, { target: surveyTarget }, async (send) => {

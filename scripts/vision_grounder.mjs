@@ -30,7 +30,7 @@ export async function vocaelaGround({ screenshot, instruction, host = VISION_HOS
       {
         role: "system",
         content: [
-          { type: "text", text: "You are a GUI grounding agent. Given a screenshot and an instruction, output ONLY a JSON object with the action and pixel coordinates (scaled 0-1). Format: {\"action\":\"click\",\"coordinate\":[x,y]}" }
+          { type: "text", text: "You are a GUI grounding agent for survey web pages. You see a screenshot of a survey form. Find the exact pixel location of the UI element described in the instruction. Output ONLY the coordinates as (x, y) where x and y are values between 0 and 1 representing the position on the image. Do not output anything else." }
         ]
       },
       {
@@ -41,7 +41,7 @@ export async function vocaelaGround({ screenshot, instruction, host = VISION_HOS
         ]
       }
     ],
-    max_tokens: 64,
+    max_tokens: 32,
     temperature: 0,
   };
 
