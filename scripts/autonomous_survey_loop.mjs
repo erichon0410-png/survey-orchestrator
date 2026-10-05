@@ -234,7 +234,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           noPlan,
           repeated,
           visionAttemptsForSignature: visionAttemptsForCurrentPage,
-          maxVisionAttempts: 1,
+          maxVisionAttempts: 5,
         };
 
         if (shouldUseVision(visionState)) {
