@@ -293,45 +293,54 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
               await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
               await new Promise((r) => setTimeout(r, 150));
 
-              // Check if we focused a text input — if so, type into it
-              const focusCheck = await send("Runtime.evaluate", {
+              // CDP mouse events often don't focus text inputs.
+              // Force-focus the nearest input/textarea at that coordinate via JS.
+              const focusResult = await send("Runtime.evaluate", {
                 expression: `(() => {
-                  const el = document.activeElement;
-                  if (!el) return null;
-                  const tag = el.tagName.toLowerCase();
-                  const type = el.type || '';
-                  if (tag === 'input' && ['text','number','date','tel',''].includes(type)) return { tag, type, value: el.value };
-                  if (tag === 'textarea') return { tag, type: 'textarea', value: el.value };
-                  if (tag === 'select') return { tag, type: 'select' };
-                  return null;
+                  const px = ${x}, py = ${y};
+                  // Find all visible text inputs/textareas
+                  const candidates = Array.from(document.querySelectorAll('input[type=text], input[type=number], input[type=date], input[type=tel], input:not([type]), textarea'));
+                  let best = null, bestDist = Infinity;
+                  for (const el of candidates) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width === 0 || r.height === 0) continue; // not visible
+                    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+                    const d = Math.hypot(cx - px, cy - py);
+                    if (d < bestDist) { bestDist = d; best = el; }
+                  }
+                  if (!best) return null;
+                  best.focus();
+                  // Scroll into view if needed
+                  best.scrollIntoView({ block: 'center' });
+                  return { tag: best.tagName.toLowerCase(), type: best.type || '', value: best.value, dist: Math.round(bestDist) };
                 })()`,
                 returnByValue: true,
               });
-              const focused = focusCheck?.result?.value;
+              const focused = focusResult?.result?.value;
 
-              if (focused && (focused.tag === 'input' || focused.tag === 'textarea')) {
-                // Determine what to type based on question context and attempt number
+              if (focused && (focused.tag === "input" || focused.tag === "textarea")) {
+                // Determine what to type based on question context
                 let textToType = null;
                 const q = (currentSignature || "").toLowerCase();
 
                 if (/born|birth/i.test(q)) {
-                  // DOB: cycle through Month, Day, Year using persistent index
                   const dobValues = ["04", "10", "1994"];
                   textToType = dobValues[dobFieldIndex];
                 } else if (/words|associat|list|write/i.test(q)) {
                   textToType = "health, family, balance";
                 } else {
-                  // Generic: type a short answer
                   textToType = "Yes";
                 }
 
                 if (textToType && (!focused.value || focused.value.length === 0)) {
                   await send("Input.insertText", { text: textToType });
-                  log(`Typed "${textToType}" into focused ${focused.tag} (attempt ${visionAttemptsForCurrentPage})`);
+                  log(`Typed "${textToType}" into ${focused.tag} (dist=${focused.dist}px, dobIdx=${dobFieldIndex})`);
                   typedValue = textToType;
                 } else if (focused.value) {
                   log(`Field already has value "${focused.value}" — skipping type`);
                 }
+              } else if (!focused) {
+                log(`No input found near (${x}, ${y}) — likely a radio/button click`);
               }
             });
 
