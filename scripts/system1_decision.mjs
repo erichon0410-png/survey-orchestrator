@@ -1033,7 +1033,19 @@ export function evaluateControls(harvested, persona = MEI_LIN_CHEN_PERSONA) {
       const qLower = `${questionText || ""} ${textControl.label || ""}`.toLowerCase();
       let textValue = null;
       let reason = null;
-      if (/\b(zip|postal\s*code)\b/i.test(qLower)) {
+      // DOB fieldset: match by the control's OWN label (Month/Day/Year), gated on a
+      // birth question. This is deterministic — no coordinate/vision needed.
+      const dobQ = /\b(born|birth|date of birth)\b/i.test(qLower);
+      if (dobQ && /month/i.test(textControl.label || "")) {
+        textValue = String(persona.date_of_birth?.month || 4).padStart(2, "0");
+        reason = "Matched birth month demographic";
+      } else if (dobQ && /year/i.test(textControl.label || "")) {
+        textValue = String(persona.date_of_birth?.year || 1994);
+        reason = "Matched birth year demographic";
+      } else if (dobQ && /day/i.test(textControl.label || "")) {
+        textValue = String(persona.date_of_birth?.day || 10).padStart(2, "0");
+        reason = "Matched birth day demographic";
+      } else if (/\b(zip|postal\s*code)\b/i.test(qLower)) {
         textValue = persona.location?.zip || "43065";
         reason = "Matched ZIP code demographic";
       } else if (/\b(birth\s*year|year\s*(?:of\s*)?birth|year.*born|born\s*in)\b/i.test(qLower)) {

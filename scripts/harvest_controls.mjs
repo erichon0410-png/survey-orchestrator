@@ -285,7 +285,7 @@ export function getHarvestScript() {
         id: inp.id,
         name: inp.name,
         value: inp.value || "",
-        label: title || "Text input",
+        label: getLabel(inp) || title || "Text input",
         selector: sel,
         x: Math.round(rect.left + rect.width / 2),
         y: Math.round(rect.top + rect.height / 2),
