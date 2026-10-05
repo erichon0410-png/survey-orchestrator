@@ -246,13 +246,25 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
           if (visionResult) {
             log(`Vision grounded: ${visionResult.action} at [${visionResult.coordinate}]`);
+            const instruction = fastRes?.instruction || "click the next or continue button";
+            // Extract text to type if instruction is a "type" action
+            const typeMatch = instruction.match(/^type "([^"]*)"/);
+            const textToType = typeMatch ? typeMatch[1] : null;
+
             await withCDPSession(port, { target: surveyTarget }, async (send) => {
               const viewport = await send("Page.getLayoutMetrics");
               const { cssWidth, cssHeight } = viewport?.cssViewportSize || {};
               const x = Math.round(visionResult.coordinate[0] * (cssWidth || 1280));
               const y = Math.round(visionResult.coordinate[1] * (cssHeight || 720));
+              // Click to focus the element
               await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
               await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+              // If this is a type action, insert text into the focused field
+              if (textToType) {
+                await new Promise((r) => setTimeout(r, 100));
+                await send("Input.insertText", { text: textToType });
+                log(`Typed "${textToType}" into grounded field`);
+              }
             });
             questionsAnswered++;
             repeatSignatureCount = 0;
