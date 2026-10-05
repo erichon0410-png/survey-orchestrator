@@ -15,6 +15,7 @@ import { detectAndDismissStallModals } from "./auto_fixer.mjs";
 import { harvestControls } from "./harvest_controls.mjs";
 import { stealthClick } from "./stealth_mouse.mjs";
 import { readSwagbucksBalance } from "./read_balance.mjs";
+import { shouldUseVision, captureAndGround } from "./vision_grounder.mjs";
 
 const WS = "/home/erich/workspace/survey-orchestrator";
 const TARGET_SB = parseInt(process.env.TARGET_SB || "5000", 10);
@@ -139,6 +140,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
   let questionsAnswered = 0;
   let lastPageSignature = "";
   let repeatSignatureCount = 0;
+  let visionAttemptsForCurrentPage = 0;
   let lastStateChange = Date.now();
 
   while (true) {
@@ -195,6 +197,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
       } else {
         lastPageSignature = currentSignature;
         repeatSignatureCount = 0;
+        visionAttemptsForCurrentPage = 0;
         lastStateChange = Date.now();
       }
 
@@ -222,6 +225,43 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           repeatSignatureCount = 0;
           await new Promise((r) => setTimeout(r, 2000));
           continue;
+        }
+
+        // Vision escalation: try Vocaela grounding before giving up
+        const noPlan = !fastRes || fastRes.handled === false;
+        const repeated = repeatSignatureCount >= 2;
+        const visionState = {
+          noPlan,
+          repeated,
+          visionAttemptsForSignature: visionAttemptsForCurrentPage,
+          maxVisionAttempts: 1,
+        };
+
+        if (shouldUseVision(visionState)) {
+          visionAttemptsForCurrentPage++;
+          log(`Escalating to vision grounder (noPlan=${noPlan}, repeated=${repeated})...`);
+          const visionResult = await withCDPSession(port, { target: surveyTarget }, async (send) => {
+            return await captureAndGround(send, fastRes?.instruction || "click the next or continue button");
+          });
+
+          if (visionResult) {
+            log(`Vision grounded: ${visionResult.action} at [${visionResult.coordinate}]`);
+            await withCDPSession(port, { target: surveyTarget }, async (send) => {
+              const viewport = await send("Page.getLayoutMetrics");
+              const { cssWidth, cssHeight } = viewport?.cssViewportSize || {};
+              const x = Math.round(visionResult.coordinate[0] * (cssWidth || 1280));
+              const y = Math.round(visionResult.coordinate[1] * (cssHeight || 720));
+              await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+              await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+            });
+            questionsAnswered++;
+            repeatSignatureCount = 0;
+            visionAttemptsForCurrentPage = 0;
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          } else {
+            log(`Vision grounder failed (timeout/invalid). Falling through to modal dismissal.`);
+          }
         }
 
         log(`Question unhandled (${fastRes?.reason || "unknown"}). Attempting modal dismissal...`);
