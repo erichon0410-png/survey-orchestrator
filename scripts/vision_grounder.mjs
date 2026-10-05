@@ -1,0 +1,101 @@
+// scripts/vision_grounder.mjs — Vocaela-500M Vision Grounder Client
+// Captures CDP screenshots and queries the llama.cpp server for spatial grounding.
+// Pure grounder: receives instruction from Laya, returns coordinates only.
+
+const VISION_HOST = process.env.VISION_HOST || "127.0.0.1";
+const VISION_PORT = parseInt(process.env.VISION_PORT || "8081", 10);
+const VISION_TIMEOUT_MS = parseInt(process.env.VISION_TIMEOUT_MS || "5000", 10);
+
+/**
+ * Check if the vision server is healthy.
+ */
+export async function isVisionServerHealthy(host = VISION_HOST, port = VISION_PORT) {
+  try {
+    const res = await fetch(`http://${host}:${port}/health`, { signal: AbortSignal.timeout(2000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Send a screenshot + instruction to Vocaela and return grounded coordinates.
+ */
+export async function vocaelaGround({ screenshot, instruction, host = VISION_HOST, port = VISION_PORT, timeoutMs = VISION_TIMEOUT_MS }) {
+  const base64 = screenshot.toString("base64");
+
+  const body = {
+    model: "vocaela-500m",
+    messages: [
+      {
+        role: "system",
+        content: [
+          { type: "text", text: "You are a GUI grounding agent. Given a screenshot and an instruction, output ONLY a JSON object with the action and pixel coordinates (scaled 0-1). Format: {\"action\":\"click\",\"coordinate\":[x,y]}" }
+        ]
+      },
+      {
+        role: "user",
+        content: [
+          { type: "image_url", image_url: { url: `data:image/png;base64,${base64}` } },
+          { type: "text", text: instruction }
+        ]
+      }
+    ],
+    max_tokens: 64,
+    temperature: 0,
+  };
+
+  try {
+    const res = await fetch(`http://${host}:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (!res.ok) return null;
+
+    const data = await res.json();
+    const raw = data?.choices?.[0]?.message?.content;
+    if (!raw) return null;
+
+    const jsonMatch = raw.match(/\{[^}]*\}/);
+    if (!jsonMatch) return null;
+
+    const parsed = JSON.parse(jsonMatch[0]);
+    const { action, coordinate } = parsed;
+
+    if (typeof action !== "string" || action !== "click") return null;
+    if (!Array.isArray(coordinate) || coordinate.length !== 2) return null;
+    if (!coordinate.every((c) => Number.isFinite(c) && c >= 0 && c < 1)) return null;
+
+    return { action, coordinate };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Capture a full-page screenshot via CDP and send to Vocaela.
+ */
+export async function captureAndGround(send, instruction) {
+  try {
+    const shot = await send("Page.captureScreenshot", { format: "png" });
+    const buffer = Buffer.from(shot?.data || "", "base64");
+    if (buffer.length === 0) return null;
+
+    return await vocaelaGround({ screenshot: buffer, instruction });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decide whether to escalate to vision grounding.
+ */
+export function shouldUseVision({ noPlan, repeated, visionAttemptsForSignature = 0, maxVisionAttempts = 1 }) {
+  if (visionAttemptsForSignature >= maxVisionAttempts) return false;
+  if (noPlan) return true;
+  if (repeated) return true;
+  return false;
+}
