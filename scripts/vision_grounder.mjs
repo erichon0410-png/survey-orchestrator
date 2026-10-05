@@ -4,7 +4,7 @@
 
 const VISION_HOST = process.env.VISION_HOST || "127.0.0.1";
 const VISION_PORT = parseInt(process.env.VISION_PORT || "8081", 10);
-const VISION_TIMEOUT_MS = parseInt(process.env.VISION_TIMEOUT_MS || "5000", 10);
+const VISION_TIMEOUT_MS = parseInt(process.env.VISION_TIMEOUT_MS || "60000", 10);
 
 /**
  * Check if the vision server is healthy.
