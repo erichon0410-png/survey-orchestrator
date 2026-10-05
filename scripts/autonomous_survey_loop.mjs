@@ -168,6 +168,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
   let lastPageSignature = "";
   let repeatSignatureCount = 0;
   let visionAttemptsForCurrentPage = 0;
+  let dobFieldIndex = 0; // tracks which DOB field we're filling (0=Month, 1=Day, 2=Year)
   let lastStateChange = Date.now();
 
   while (true) {
@@ -225,6 +226,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         lastPageSignature = currentSignature;
         repeatSignatureCount = 0;
         visionAttemptsForCurrentPage = 0;
+        dobFieldIndex = 0;
         lastStateChange = Date.now();
       }
 
@@ -279,9 +281,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
           if (visionResult) {
             log(`Vision grounded: ${visionResult.action} at [${visionResult.coordinate}]`);
-            // Extract text to type if instruction is a "type" action
-            const typeMatch = visionInstruction.match(/^type "([^"]*)"/);
-            const textToType = typeMatch ? typeMatch[1] : null;
+            let typedValue = null;
 
             await withCDPSession(port, { target: surveyTarget }, async (send) => {
               const viewport = await send("Page.getLayoutMetrics");
@@ -291,13 +291,54 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
               // Click to focus the element
               await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
               await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
-              // If this is a type action, insert text into the focused field
-              if (textToType) {
-                await new Promise((r) => setTimeout(r, 100));
-                await send("Input.insertText", { text: textToType });
-                log(`Typed "${textToType}" into grounded field`);
+              await new Promise((r) => setTimeout(r, 150));
+
+              // Check if we focused a text input — if so, type into it
+              const focusCheck = await send("Runtime.evaluate", {
+                expression: `(() => {
+                  const el = document.activeElement;
+                  if (!el) return null;
+                  const tag = el.tagName.toLowerCase();
+                  const type = el.type || '';
+                  if (tag === 'input' && ['text','number','date','tel',''].includes(type)) return { tag, type, value: el.value };
+                  if (tag === 'textarea') return { tag, type: 'textarea', value: el.value };
+                  if (tag === 'select') return { tag, type: 'select' };
+                  return null;
+                })()`,
+                returnByValue: true,
+              });
+              const focused = focusCheck?.result?.value;
+
+              if (focused && (focused.tag === 'input' || focused.tag === 'textarea')) {
+                // Determine what to type based on question context and attempt number
+                let textToType = null;
+                const q = (currentSignature || "").toLowerCase();
+
+                if (/born|birth/i.test(q)) {
+                  // DOB: cycle through Month, Day, Year using persistent index
+                  const dobValues = ["04", "10", "1994"];
+                  textToType = dobValues[dobFieldIndex];
+                } else if (/words|associat|list|write/i.test(q)) {
+                  textToType = "health, family, balance";
+                } else {
+                  // Generic: type a short answer
+                  textToType = "Yes";
+                }
+
+                if (textToType && (!focused.value || focused.value.length === 0)) {
+                  await send("Input.insertText", { text: textToType });
+                  log(`Typed "${textToType}" into focused ${focused.tag} (attempt ${visionAttemptsForCurrentPage})`);
+                  typedValue = textToType;
+                } else if (focused.value) {
+                  log(`Field already has value "${focused.value}" — skipping type`);
+                }
               }
             });
+
+            // Advance DOB index after successful type
+            if (typedValue && /born|birth/i.test((currentSignature || "").toLowerCase())) {
+              dobFieldIndex = (dobFieldIndex + 1) % 3;
+            }
             questionsAnswered++;
             repeatSignatureCount = 0;
             visionAttemptsForCurrentPage = 0;
