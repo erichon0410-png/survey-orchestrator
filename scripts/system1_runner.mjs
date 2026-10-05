@@ -19,6 +19,21 @@ try {
   WebSocket = (await import(path.join(os.homedir(), ".dsh", "profiles", "web", "node_modules", "ws", "index.js"))).default;
 }
 
+function buildInstruction(decision, control) {
+  if (!decision || !control) return "";
+  const label = control.label || control.text || control.name || "the button";
+  switch (decision.type) {
+    case "click":
+      return `click the element labeled "${label}"`;
+    case "type":
+      return `type "${decision.value}" in the field labeled "${label}"`;
+    case "select":
+      return `select "${decision.value}" from the dropdown labeled "${label}"`;
+    default:
+      return `interact with the element labeled "${label}"`;
+  }
+}
+
 /**
  * Selects an active survey questionnaire or prescreener target from the target list,
  * preferring questionnaire pages over account dashboards.
@@ -567,6 +582,7 @@ async function runFastPath(send, options = {}) {
     handled: true,
     action: "fastpath_completed",
     decision,
+    instruction: buildInstruction(decision, targetControl),
     pacedMs: totalPacedMs,
     optionClicked: clickedLabels,
     nextClicked,
