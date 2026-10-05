@@ -53,23 +53,42 @@ export async function vocaelaGround({ screenshot, instruction, host = VISION_HOS
       signal: AbortSignal.timeout(timeoutMs),
     });
 
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.error(`[vision] API returned HTTP ${res.status}`);
+      return null;
+    }
 
     const data = await res.json();
     const raw = data?.choices?.[0]?.message?.content;
+    console.error(`[vision] Model response: ${JSON.stringify(raw)?.slice(0, 200)}`);
     if (!raw) return null;
 
+    // Try JSON format first: {"action":"click","coordinate":[x,y]}
     const jsonMatch = raw.match(/\{[^}]*\}/);
-    if (!jsonMatch) return null;
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const { action, coordinate } = parsed;
+        if (typeof action === "string" && Array.isArray(coordinate) && coordinate.length === 2
+            && coordinate.every((c) => Number.isFinite(c) && c >= 0 && c < 1)) {
+          return { action, coordinate };
+        }
+      } catch { /* fall through to tuple format */ }
+    }
 
-    const parsed = JSON.parse(jsonMatch[0]);
-    const { action, coordinate } = parsed;
+    // Try tuple format: (x, y) or [x, y]
+    const tupleMatch = raw.match(/\(?([\d.]+)\s*,\s*([\d.]+)\)?/);
+    if (tupleMatch) {
+      const x = parseFloat(tupleMatch[1]);
+      const y = parseFloat(tupleMatch[2]);
+      if (Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x < 1 && y >= 0 && y < 1) {
+        console.error(`[vision] Parsed tuple coordinates: (${x}, ${y})`);
+        return { action: "click", coordinate: [x, y] };
+      }
+    }
 
-    if (typeof action !== "string" || action !== "click") return null;
-    if (!Array.isArray(coordinate) || coordinate.length !== 2) return null;
-    if (!coordinate.every((c) => Number.isFinite(c) && c >= 0 && c < 1)) return null;
-
-    return { action, coordinate };
+    console.error(`[vision] No valid format found in response`);
+    return null;
   } catch {
     return null;
   }
@@ -82,10 +101,18 @@ export async function captureAndGround(send, instruction) {
   try {
     const shot = await send("Page.captureScreenshot", { format: "png" });
     const buffer = Buffer.from(shot?.data || "", "base64");
-    if (buffer.length === 0) return null;
-
-    return await vocaelaGround({ screenshot: buffer, instruction });
-  } catch {
+    if (buffer.length === 0) {
+      console.error("[vision] Screenshot captured but empty buffer");
+      return null;
+    }
+    console.error(`[vision] Screenshot captured: ${buffer.length} bytes, instruction: "${instruction.slice(0, 80)}"`);
+    const result = await vocaelaGround({ screenshot: buffer, instruction });
+    if (!result) {
+      console.error("[vision] vocaelaGround returned null");
+    }
+    return result;
+  } catch (err) {
+    console.error(`[vision] captureAndGround error: ${err.message || String(err)}`);
     return null;
   }
 }
