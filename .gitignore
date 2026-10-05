@@ -61,3 +61,4 @@ config/survey_config.yaml.local
 !/reports/inbox/.gitkeep
 /reports/processed/*
 !/reports/processed/.gitkeep
+.worktrees/
