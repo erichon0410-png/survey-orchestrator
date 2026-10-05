@@ -44,13 +44,13 @@ describe("vision escalation logic", () => {
     assert.equal(shouldUseVision(state), false);
   });
 
-  it("returns true when noPlan even if budget exhausted (noPlan always fires)", () => {
+  it("returns false when noPlan but budget exhausted (budget check first)", () => {
     const state = {
       noPlan: true,
       repeated: true,
       visionAttemptsForSignature: 1,
       maxVisionAttempts: 1,
     };
-    assert.equal(shouldUseVision(state), true);
+    assert.equal(shouldUseVision(state), false);
   });
 });

@@ -65,9 +65,9 @@ export async function vocaelaGround({ screenshot, instruction, host = VISION_HOS
     const parsed = JSON.parse(jsonMatch[0]);
     const { action, coordinate } = parsed;
 
-    if (typeof action !== "string") return null;
+    if (typeof action !== "string" || action !== "click") return null;
     if (!Array.isArray(coordinate) || coordinate.length !== 2) return null;
-    if (coordinate.some((c) => c < 0 || c >= 1)) return null;
+    if (!coordinate.every((c) => Number.isFinite(c) && c >= 0 && c < 1)) return null;
 
     return { action, coordinate };
   } catch {
@@ -94,7 +94,8 @@ export async function captureAndGround(send, instruction) {
  * Decide whether to escalate to vision grounding.
  */
 export function shouldUseVision({ noPlan, repeated, visionAttemptsForSignature = 0, maxVisionAttempts = 1 }) {
+  if (visionAttemptsForSignature >= maxVisionAttempts) return false;
   if (noPlan) return true;
-  if (repeated && visionAttemptsForSignature < maxVisionAttempts) return true;
+  if (repeated) return true;
   return false;
 }
