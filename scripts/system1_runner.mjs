@@ -347,13 +347,36 @@ async function runFastPath(send, options = {}) {
       }
     }
 
-    if (unanswered.length > 0 && questionsAnswered === 0) {
+    // Re-harvest to verify ALL groups are now answered before submitting.
+    let postHarvest = null;
+    try {
+      postHarvest = await harvestControls(send);
+    } catch (e) {
+      console.log(`[fastpath] Post-action re-harvest failed: ${e.message}`);
+    }
+
+    if (postHarvest?.questionGroups) {
+      const stillUnanswered = postHarvest.questionGroups.filter(
+        g => g.isVisible !== false && !g.hasChecked
+      );
+      if (stillUnanswered.length > 0) {
+        console.log(`[fastpath] Post-harvest: ${stillUnanswered.length} group(s) still unanswered. NOT clicking Next.`);
+        return {
+          handled: false,
+          reason: "partial_completion",
+          questionsAnswered,
+          answeredLabels,
+          remainingCount: stillUnanswered.length,
+        };
+      }
+    } else if (unanswered.length > 0 && questionsAnswered === 0) {
       return { handled: false, reason: "needs_system2" };
     }
 
-    // Auto-check any unselected consent/GDPR checkboxes
-    if (Array.isArray(harvested.consentCheckboxes)) {
-      for (const cb of harvested.consentCheckboxes) {
+    // Auto-check any unselected consent/GDPR checkboxes (from fresh harvest)
+    const consentCbs = postHarvest?.consentCheckboxes || harvested.consentCheckboxes;
+    if (Array.isArray(consentCbs)) {
+      for (const cb of consentCbs) {
         if (!cb.checked) {
           await sleepFn(400);
           await stealthClick(send, cb, { ...options, isIframe: options.isIframe });
@@ -362,8 +385,8 @@ async function runFastPath(send, options = {}) {
       }
     }
 
-    // Click next button if present
-    let nextButton = harvested.nextButton;
+    // Click next button from the FRESH harvest (not stale)
+    let nextButton = postHarvest?.nextButton || harvested.nextButton;
     if (!nextButton && options.allowSubmit !== false) {
       try {
         const refreshed = await harvestControls(send);
@@ -382,7 +405,7 @@ async function runFastPath(send, options = {}) {
 
     return {
       handled: true,
-      action: "multi_question_completed",
+      action: nextClicked ? "multi_question_submitted" : "multi_question_answered_no_submit",
       decision: { type: "multi_question", count: questionsAnswered },
       questionsAnswered,
       answeredLabels,
