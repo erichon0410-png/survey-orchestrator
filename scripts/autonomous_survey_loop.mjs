@@ -268,7 +268,9 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
       } else {
         lastPageSignature = currentSignature;
         repeatSignatureCount = 0;
-        visionAttemptsForCurrentPage = 0;
+        // Only reset vision attempts if this is a genuinely new page (no prior failure history)
+        const priorHistory = getFailureHistory(currentSignature);
+        visionAttemptsForCurrentPage = priorHistory.length >= 2 ? priorHistory.length : 0;
         dobFieldIndex = 0;
         lastStateChange = Date.now();
       }
@@ -309,6 +311,34 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           visionAttemptsForSignature: visionAttemptsForCurrentPage,
           maxVisionAttempts: 5,
         };
+
+        // Check if we've already failed this page pattern before — skip known-dead approach
+        const priorFailures = getFailureHistory(currentSignature);
+        if (priorFailures.length >= 3) {
+          log(`Page pattern has failed ${priorFailures.length} times before. Trying alternative strategy.`);
+          // Instead of repeating the same vision approach, try:
+          // 1. Scroll to reveal hidden controls
+          // 2. Dismiss any overlays
+          // 3. If still stuck, record and move on
+          await detectAndDismissStallModals(port);
+          await withCDPSession(port, { target: surveyTarget }, async (send) => {
+            await send("Runtime.evaluate", { expression: "window.scrollBy(0, -document.body.scrollHeight)" });
+          }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 2000));
+          // Re-check after alternative strategy
+          const sigAfterAlt = await getPageSignature(port, surveyTarget);
+          if (sigAfterAlt === currentSignature) {
+            recordFailure(currentSignature, "alternative_strategy_failed", repeatSignatureCount);
+            log(`Alternative strategy also failed. Moving to next survey.`);
+            // Navigate to dashboard (this IS the correct exit — we tried alternatives)
+            await withCDPSession(port, { target: surveyTarget }, async (send) => {
+              await send("Page.navigate", { url: "https://www.swagbucks.com/surveys" });
+            }).catch(() => {});
+            lastPageSignature = "";
+            repeatSignatureCount = 0;
+            continue;
+          }
+        }
 
         if (shouldUseVision(visionState)) {
           visionAttemptsForCurrentPage++;
@@ -398,6 +428,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
             continue;
           } else {
             log(`Vision grounder failed (timeout/invalid). Falling through to modal dismissal.`);
+            recordFailure(currentSignature, "vision_coordinate_failed", visionAttemptsForCurrentPage);
           }
         }
 
