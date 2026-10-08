@@ -18,3 +18,15 @@ assert.ok(drv.includes("turnStartTime < 30 * 60 * 1000 && dshSessionRecentlyActi
 assert.ok(drv.includes('fastRes.reason === "validation_unanswered"'));
 assert.ok(drv.includes("LOOK BACK AT THE SURVEY PAGE AND ANALYZE WHAT IT HAS NOT COMPLETED"));
 console.log("PASS test_auth_timeout_restart");
+
+// Idle-timeout must not kill an agent with fresh progress (3013 was killed mid-survey at 22:58Z).
+const { getLastStatusActivityMs } = await import("../scripts/fleet_supervisor.mjs");
+const os = await import("node:os");
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "act-"));
+fs.writeFileSync(path.join(dir, "agent_3999_status.jsonl"),
+  JSON.stringify({ ts: "2026-10-08T22:00:00.000Z", event: "start" }) + "\n" +
+  JSON.stringify({ ts: "2026-10-08T22:50:00.000Z", event: "progress", note: "driver: fast-path handled question (No)" }) + "\n");
+assert.equal(getLastStatusActivityMs(3999, { logsDir: dir }), Date.parse("2026-10-08T22:50:00.000Z"));
+assert.equal(getLastStatusActivityMs(3998, { logsDir: dir }), 0);
+fs.rmSync(dir, { recursive: true });
+console.log("PASS idle-activity guard");

@@ -499,6 +499,25 @@ export function isFleetTerminal({
   return allTerminal;
 }
 
+// Timestamp (ms) of the newest progress entry in the port status log; 0 when none.
+export function getLastStatusActivityMs(port, { logsDir = LOGS_DIR } = {}) {
+  try {
+    const lines = fs.readFileSync(path.join(logsDir, `agent_${port}_status.jsonl`), "utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0 && i >= lines.length - 200; i--) {
+      const t = lines[i].trim();
+      if (!t) continue;
+      try {
+        const e = JSON.parse(t);
+        if (e.event === "progress") {
+          const ms = new Date(e.ts).getTime();
+          return Number.isNaN(ms) ? 0 : ms;
+        }
+      } catch {}
+    }
+  } catch {}
+  return 0;
+}
+
 // --- idle timeout: terminate agents that haven't earned in 1 hour & record 15m cooldown (or write idle-today marker for legacy) ---
 export function checkIdleTimeouts(psLines, options = {}) {
   const now = options.now || Date.now();
@@ -524,6 +543,10 @@ export function checkIdleTimeouts(psLines, options = {}) {
       idleCooldowns.delete(port);
     }
     if (!isPortAlive(port, psLines)) continue;
+
+    // Never kill an agent that is visibly working a survey right now (fast-path / driver progress
+    // within the last 10 minutes), even if it has not banked an earning yet.
+    if (now - getLastStatusActivityMs(port, { logsDir }) < 10 * 60 * 1000) continue;
 
     let startedMs = getAgentStartTime(port, { logsDir });
     if (startedMs === 0) {
