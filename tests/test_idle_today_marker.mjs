@@ -44,4 +44,22 @@ console.log("Testing idle-today marker feature...");
   console.log("  ✓ Exit code 4 documented in driver header");
 }
 
+// Test 4: writeIdleTodayMarker actually runs (regression: 2026-10-05 port 3014 crashed with
+// "ReferenceError: REPORTS_INBOX is not defined" -- the string checks above could not catch it).
+{
+  const os = await import("node:os");
+  const { writeIdleTodayMarker } = await import("../scripts/survey_driver.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "idle-marker-"));
+  const inbox = path.join(tmp, "reports", "inbox");
+  const markerPath = writeIdleTodayMarker(inbox, 3014);
+  assert.ok(markerPath, "writeIdleTodayMarker should return the written path");
+  assert.match(path.basename(markerPath), /^3014_idle_today_\d{8}\.json$/);
+  const body = JSON.parse(fs.readFileSync(markerPath, "utf-8"));
+  assert.strictEqual(body.port, 3014);
+  assert.strictEqual(body.type, "idle_today");
+  fs.rmSync(tmp, { recursive: true, force: true });
+
+  console.log("  ✓ writeIdleTodayMarker writes marker without throwing");
+}
+
 console.log("All idle-today marker tests passed!");

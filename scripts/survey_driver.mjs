@@ -418,21 +418,24 @@ function findIdleConditionTechIssue() {
   return null;
 }
 
-function writeIdleTodayMarker() {
+export function writeIdleTodayMarker(inboxDir = INBOX, port = PORT) {
   const now = new Date();
   const yyyymmdd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-  const markerPath = path.join(REPORTS_INBOX, `${PORT}_idle_today_${yyyymmdd}.json`);
+  const markerPath = path.join(inboxDir, `${port}_idle_today_${yyyymmdd}.json`);
   try {
+    fs.mkdirSync(inboxDir, { recursive: true });
     fs.writeFileSync(markerPath, JSON.stringify({
-      port: PORT,
+      port,
       ts: now.toISOString(),
       type: "idle_today",
       reason: "no surveys available for this platform today",
       date: yyyymmdd
     }));
     log("info", "wrote idle_today marker", { path: markerPath });
+    return markerPath;
   } catch (e) {
     log("warn", "could not write idle_today marker", { err: String(e) });
+    return null;
   }
 }
 
