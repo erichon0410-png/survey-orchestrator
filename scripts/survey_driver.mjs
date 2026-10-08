@@ -546,6 +546,7 @@ export function isActiveQuestionnaire(target) {
     const pathname = parsed.pathname.replace(/\/+$/, "");
 
     if (surveyDashboardUrlFor(target)) return false;
+    if (/\/(?:public\/)?(?:signin|sign-in|login|logout)(?:\/|$)/.test(pathname.toLowerCase())) return false;
   } catch {
     return false;
   }
@@ -1189,6 +1190,29 @@ export function setupCodexStreams({
   };
 }
 
+/**
+ * dsh headless prints nothing until it finishes and a slow remote model can spend minutes on
+ * setup reads before the first browser action, so DOM-unchanged alone does not mean "hung".
+ * Returns true when any dsh session file under ~/.dsh/sessions was written within maxAgeMs.
+ */
+export function dshSessionRecentlyActive(maxAgeMs = 120000, root = path.join(os.homedir(), ".dsh", "sessions")) {
+  const now = Date.now();
+  try {
+    for (const proj of fs.readdirSync(root)) {
+      const pdir = path.join(root, proj);
+      let sessions;
+      try { sessions = fs.readdirSync(pdir); } catch { continue; }
+      for (const sess of sessions) {
+        try {
+          const st = fs.statSync(path.join(pdir, sess, "session.v4.jsonl.zstd"));
+          if (now - st.mtimeMs <= maxAgeMs) return true;
+        } catch {}
+      }
+    }
+  } catch {}
+  return false;
+}
+
 // ---------- run one codex turn to completion; resolves {code, signal, threadId} ----------
 function runTurn(argsArr) {
   return new Promise((resolve) => {
@@ -1258,6 +1282,11 @@ function runTurn(argsArr) {
               title,
               stalledMs,
             });
+          }
+          if (HARNESS === "dsh" && Date.now() - turnStartTime < 12 * 60 * 1000 && dshSessionRecentlyActive()) {
+            consecutiveStallChecks = 0;
+            log("info", "DOM unchanged but dsh session is still writing (model working); not killing", { port, stalledMs });
+            return;
           }
           if (stalledMs >= 4.5 * 60 * 1000 || consecutiveStallChecks >= 2) {
             log("warn", "DOM stall persisted (>4.5m or 2 checks); sending SIGTERM to codex child", {

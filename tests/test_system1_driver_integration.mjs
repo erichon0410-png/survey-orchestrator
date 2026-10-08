@@ -30,6 +30,7 @@ console.log("[test] 0. platform account pages are excluded and have a dashboard 
     ["https://app.surveyjunkie.com/account/profile", "https://app.surveyjunkie.com/dashboard"],
     ["https://app.surveyjunkie.com/rewards", "https://app.surveyjunkie.com/dashboard"],
   ];
+  assert.equal(isActiveQuestionnaire({ url: "https://app.surveyjunkie.com/public/signin", title: "Log in" }), false, "login page is not a questionnaire");
   for (const [url, dashboard] of cases) {
     assert.equal(isActiveQuestionnaire({ url, title: "Account" }), false, `${url} must not be a questionnaire`);
     assert.equal(surveyDashboardUrlFor({ url }), dashboard, `${url} must recover to its survey dashboard`);
