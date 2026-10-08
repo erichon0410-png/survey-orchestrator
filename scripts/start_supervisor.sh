@@ -18,6 +18,10 @@ mkdir -p logs
 if ! pgrep -f "bsk_relay\.mjs" >/dev/null 2>&1; then
   setsid node scripts/bsk_relay.mjs >> logs/bsk_relay.log 2>&1 < /dev/null &
 fi
+# Connect running fleet containers (03/04) Chromium to bsk via bsk_relay (extension + loopback forwarder)
+for _c in SurveyCompleter-gmail-03 SurveyCompleter-gmail-04; do
+  docker ps --format "{{.Names}}" | grep -qx "$_c" && bash scripts/setup_bsk_bridge.sh "$_c" >> logs/bsk_relay.log 2>&1
+done
 setsid node scripts/fleet_supervisor.mjs >> logs/supervisor.stdout 2>> logs/supervisor.stderr < /dev/null &
 PID=$!
 disown "$PID" 2>/dev/null || true

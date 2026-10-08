@@ -169,8 +169,8 @@ export const PORT_TO_PLATFORM = {
 };
 
 export const PORT_TO_BROWSER_INSTANCE = {
-  3013: "a16b6f08",
-  3014: "ea80804c",
+  3013: "d57902d5",
+  3014: "73ac693e",
   3015: "a16b6f08",
   3016: "a16b6f08",
   3017: "ea80804c",
