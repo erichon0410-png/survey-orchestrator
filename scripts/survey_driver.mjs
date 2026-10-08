@@ -49,6 +49,7 @@ import { fileURLToPath } from "node:url";
 import { createEventPublisher } from "./observability_hub.mjs";
 import { normalizeCodexLine } from "./fleet_events.mjs";
 import { tryExecuteFastPath } from "./system1_runner.mjs";
+import { withCDPSession } from "./system1_runner.mjs";
 import { autoLaunchDashboardSurvey } from "./dashboard_launcher.mjs";
 import { selectSurveyTarget } from "./system1_runner.mjs";
 
@@ -544,16 +545,7 @@ export function isActiveQuestionnaire(target) {
     const host = parsed.hostname.toLowerCase();
     const pathname = parsed.pathname.replace(/\/+$/, "");
 
-    if (host.includes("surveyjunkie.com")) {
-      if (pathname === "" || pathname === "/dashboard" || pathname === "/surveys") {
-        return false;
-      }
-    }
-    if (host.includes("swagbucks.com")) {
-      if (pathname === "" || pathname === "/surveys" || pathname === "/dashboard") {
-        return false;
-      }
-    }
+    if (surveyDashboardUrlFor(target)) return false;
   } catch {
     return false;
   }
@@ -583,6 +575,74 @@ export function isActiveQuestionnaire(target) {
 
   // Any other external http(s) page reachable in container
   return true;
+}
+
+/**
+ * Returns the dashboard URL when a first-party platform page is an account or
+ * navigation screen rather than a survey.  These pages often contain ordinary
+ * form controls, so they must never be handed to the questionnaire runner.
+ */
+export function surveyDashboardUrlFor(target) {
+  if (!target?.url) return null;
+  try {
+    const parsed = new URL(target.url);
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname.replace(/\/+$/, "").toLowerCase();
+    if (host.includes("swagbucks.com")) {
+      if (pathname === "" || pathname === "/surveys" || pathname === "/dashboard" || pathname.startsWith("/account")) {
+        return "https://www.swagbucks.com/surveys";
+      }
+    }
+    if (host.includes("surveyjunkie.com")) {
+      if (pathname === "" || pathname === "/dashboard" || pathname === "/surveys" ||
+          /\/(?:account|profile|settings|rewards|activity)(?:\/|$)/.test(pathname)) {
+        return "https://app.surveyjunkie.com/dashboard";
+      }
+    }
+  } catch {}
+  return null;
+}
+
+/** Navigate a stranded first-party account page back to its survey dashboard. */
+export async function recoverNonSurveyPage(port, options = {}) {
+  const host = options.host || "127.0.0.1";
+  try {
+    const res = await fetch(`http://${host}:${port}/cdp/json`, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return { recovered: false, reason: "cdp_fetch_failed" };
+    const targets = await res.json();
+    const target = targets.find((t) => t && (t.type === "page" || !t.type) && surveyDashboardUrlFor(t));
+    const dashboardUrl = surveyDashboardUrlFor(target);
+    if (!target || !dashboardUrl) return { recovered: false, reason: "not_on_non_survey_page" };
+    const tp = new URL(target.url).pathname.replace(/\/+$/, "").toLowerCase();
+    if (tp === "" || tp === "/surveys" || tp === "/dashboard") return { recovered: false, reason: "already_on_dashboard" };
+    await withCDPSession(port, { host, target }, async (send) => {
+      await send("Page.navigate", { url: dashboardUrl });
+    });
+    return { recovered: true, from: target.url, to: dashboardUrl };
+  } catch (err) {
+    return { recovered: false, reason: String(err?.message || err) };
+  }
+}
+
+/**
+ * Allows a target to be actioned only a bounded number of consecutive times.
+ * The counter resets as soon as the runner advances to a different target.
+ */
+export function createRepeatedTargetGuard(maxAttempts = 3) {
+  let previous = null;
+  let attempts = 0;
+  return {
+    allow(target) {
+      const key = String(target || "").trim().toLowerCase();
+      if (key !== previous) {
+        previous = key;
+        attempts = 0;
+      }
+      attempts++;
+      return attempts <= maxAttempts;
+    },
+    attempts() { return attempts; },
+  };
 }
 
 /**
@@ -1319,6 +1379,7 @@ async function main() {
     "-c", `model_reasoning_effort=${EFFORT}`,
   ];
   let sessionId = null;
+  const repeatedFastPathTarget = createRepeatedTargetGuard(3);
 
   while (true) {
     // 0. Global circuit breaker: if another worker flagged usage limits, exit immediately to save quota
@@ -1365,6 +1426,11 @@ async function main() {
     // evaluate and execute non-autoregressive responses to avoid heavy LLM turn overhead.
     if (ENABLE_FASTPATH) {
       try {
+        const recovery = await recoverNonSurveyPage(PORT);
+        if (recovery.recovered) {
+          log("info", "returned non-survey platform page to survey dashboard", recovery);
+          await new Promise((r) => setTimeout(r, 1200));
+        }
         let isSurveyActive = await isTargetPageActiveQuestionnaire(PORT);
         if (!isSurveyActive) {
           try {
@@ -1386,6 +1452,7 @@ async function main() {
         if (isSurveyActive) {
           log("info", `active questionnaire detected on port ${PORT}; attempting system 1 fast-path`);
           let fastHandledCount = 0;
+          let fastPathBounded = false;
           while (ENABLE_FASTPATH && (await isTargetPageActiveQuestionnaire(PORT))) {
             const fastRes = await attemptFastPath(PORT);
             if (!fastRes || !fastRes.handled) {
@@ -1395,6 +1462,14 @@ async function main() {
               break;
             }
             fastHandledCount++;
+            if (!repeatedFastPathTarget.allow(fastRes.optionClicked)) {
+              fastPathBounded = true;
+              log("warn", "system 1 repeated target limit reached; moving on to System 2", {
+                target: fastRes.optionClicked || "option",
+                attempts: repeatedFastPathTarget.attempts(),
+              });
+              break;
+            }
             appendStatus({
               event: "progress",
               note: `driver: fast-path handled question (${fastRes.optionClicked || "answered"}), paced ${fastRes.pacedMs}ms`,
@@ -1415,7 +1490,7 @@ async function main() {
             // Brief pause between questions to allow DOM transition
             await new Promise((r) => setTimeout(r, 1200));
           }
-          if (fastHandledCount > 0) {
+          if (fastHandledCount > 0 && !fastPathBounded) {
             log("info", `system 1 fast-path answered ${fastHandledCount} question(s) without launching LLM turn`);
             if (targetReached()) {
               finishClean(EXIT_OK);

@@ -14,9 +14,40 @@ import {
   attemptFastPath,
   ENABLE_FASTPATH,
   isActiveQuestionnaire,
+  surveyDashboardUrlFor,
+  createRepeatedTargetGuard,
 } from "../scripts/survey_driver.mjs";
 
 console.log("Running test_system1_driver_integration...");
+
+// ---------------------------------------------------------------------------
+// 0. Platform account pages are navigation state, not questionnaires.
+// ---------------------------------------------------------------------------
+console.log("[test] 0. platform account pages are excluded and have a dashboard recovery URL");
+{
+  const cases = [
+    ["https://www.swagbucks.com/account/summary", "https://www.swagbucks.com/surveys"],
+    ["https://app.surveyjunkie.com/account/profile", "https://app.surveyjunkie.com/dashboard"],
+    ["https://app.surveyjunkie.com/rewards", "https://app.surveyjunkie.com/dashboard"],
+  ];
+  for (const [url, dashboard] of cases) {
+    assert.equal(isActiveQuestionnaire({ url, title: "Account" }), false, `${url} must not be a questionnaire`);
+    assert.equal(surveyDashboardUrlFor({ url }), dashboard, `${url} must recover to its survey dashboard`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 0b. A repeated fast-path target is bounded before it can spin forever.
+// ---------------------------------------------------------------------------
+console.log("[test] 0b. repeated fast-path targets are bounded");
+{
+  const guard = createRepeatedTargetGuard(3);
+  assert.equal(guard.allow("Details"), true);
+  assert.equal(guard.allow("Details"), true);
+  assert.equal(guard.allow("Details"), true);
+  assert.equal(guard.allow("Details"), false, "fourth identical target must be blocked");
+  assert.equal(guard.allow("Next"), true, "a new target resets the bound");
+}
 
 // ---------------------------------------------------------------------------
 // 1. attemptFastPath - Handled Case
