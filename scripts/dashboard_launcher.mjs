@@ -1,6 +1,7 @@
 // scripts/dashboard_launcher.mjs — Autonomous Dashboard Survey Launcher
 import path from "node:path";
 import { stealthClick } from "./stealth_mouse.mjs";
+import { isWrongPortal, enforcePlatformLock } from "./platform_lock.mjs";
 
 export function isDashboardPage(target) {
   if (!target || !target.url) return false;
@@ -106,10 +107,12 @@ import { withCDPSession } from "./system1_runner.mjs";
 export async function autoLaunchDashboardSurvey(port, options = {}) {
   const host = options.host || "127.0.0.1";
   try {
+    const lock = await enforcePlatformLock(port, { host });
+    if (lock.recovered) return { launched: false, reason: "platform_lock_recovered" };
     const res = await fetch(`http://${host}:${port}/cdp/json`, { signal: AbortSignal.timeout(3000) });
     if (!res.ok) return { launched: false, reason: "cdp_fetch_failed" };
     const targets = await res.json();
-    const dashboardTargets = targets.filter((t) => t && (t.type === "page" || !t.type) && isDashboardPage(t));
+    const dashboardTargets = targets.filter((t) => t && (t.type === "page" || !t.type) && isDashboardPage(t) && !isWrongPortal(port, t.url));
     if (dashboardTargets.length === 0) return { launched: false, reason: "not_on_dashboard" };
 
     // Prefer dashboard target that has active survey modal query params or the newest tab

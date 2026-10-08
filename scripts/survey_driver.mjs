@@ -51,6 +51,7 @@ import { normalizeCodexLine } from "./fleet_events.mjs";
 import { tryExecuteFastPath } from "./system1_runner.mjs";
 import { withCDPSession } from "./system1_runner.mjs";
 import { autoLaunchDashboardSurvey } from "./dashboard_launcher.mjs";
+import { enforcePlatformLock } from "./platform_lock.mjs";
 import { selectSurveyTarget } from "./system1_runner.mjs";
 
 export const ENABLE_FASTPATH = process.env.SURVEY_FASTPATH !== "0";
@@ -294,13 +295,16 @@ export function preparePrompt({ rawPrompt, port }) {
     "  * The ONLY acceptable way a survey ends is when the survey platform or partner explicitly terminates it (e.g. displays a terminal disqualification/screenout message like 'Thank you for your interest, but you do not qualify' or reaches the completion/thank-you page), or automatically redirects back to the dashboard.",
     "",
     "=== PLATFORM DASHBOARD LAUNCH SELECTORS ===",
-    "- SurveyJunkie (port 3013):",
-    "  * Look for button with text 'Start survey': inspect page via browser_inspect(action='observe') for 'Start survey' button ref (@eN) or survey card.",
-    "  * Click it via browser_interact(action='click', target='@eN').",
-    "- Swagbucks (port 3014, 3017):",
-    "  * Look for button with text 'Start Survey': inspect page via browser_inspect(action='observe') for 'Start Survey' button ref (@eN) or SB reward cards.",
-    "  * Click it via browser_interact(action='click', target='@eN').",
-    "  * Issue B Resolution: Swagbucks frequently launches questionnaires in a NEW tab or window. Run browser_tabs(action='list') and browser_tabs(action='borrow', tabId=...) to drive the questionnaire there.",
+    ...(PORT_TO_PLATFORM[port] === "swagbucks" ? [
+      "- Swagbucks (port " + port + "):",
+      "  * Look for button with text 'Start Survey': inspect page via browser_inspect(action='observe') for 'Start Survey' button ref (@eN) or SB reward cards.",
+      "  * Click it via browser_interact(action='click', target='@eN').",
+      "  * Issue B Resolution: Swagbucks frequently launches questionnaires in a NEW tab or window. Run browser_tabs(action='list') and browser_tabs(action='borrow', tabId=...) to drive the questionnaire there.",
+    ] : [
+      "- SurveyJunkie (port " + port + "):",
+      "  * Look for button with text 'Start survey': inspect page via browser_inspect(action='observe') for 'Start survey' button ref (@eN) or survey card.",
+      "  * Click it via browser_interact(action='click', target='@eN').",
+    ]),
     "",
     "=== IDENTITY & ANTI-REFUSAL MANDATE ===",
     "- Account greeting (e.g. 'Good evening, Eric', 'Eric') vs respondent profile ('Mei Lin Chen'):",
@@ -1458,6 +1462,7 @@ async function main() {
     // evaluate and execute non-autoregressive responses to avoid heavy LLM turn overhead.
     if (ENABLE_FASTPATH) {
       try {
+        await enforcePlatformLock(PORT, { log: (m) => log("warn", m) });
         const recovery = await recoverNonSurveyPage(PORT);
         if (recovery.recovered) {
           log("info", "returned non-survey platform page to survey dashboard", recovery);

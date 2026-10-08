@@ -11,6 +11,7 @@ import { evaluateControls, evaluateControlsNeural, MEI_LIN_CHEN_PERSONA } from "
 import { getPacingSchedule, sleep, enforcePageDwell } from "./human_pacer.mjs";
 import { stealthClick, injectVirtualCursor } from "./stealth_mouse.mjs";
 import { selectPageTarget } from "./cdp_readonly.mjs";
+import { isRewardPortalHost } from "./platform_lock.mjs";
 
 let WebSocket;
 try {
@@ -29,11 +30,13 @@ export const MAX_BLIND_NEXT = 2;
 const nextTracker = { sig: null, clicks: 0 };
 export function resetNextGuard() { nextTracker.sig = null; nextTracker.clicks = 0; }
 
-const SCAN_EXPR = `(() => {
+export const SCAN_EXPR = `(() => {
   const vis = (el) => { try { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; } catch (e) { return false; } };
   const text = (document.body && document.body.innerText) || '';
   const errSel = '[role=alert], .has-error, .validation-error, .field-error, .error-message, .cf-error, .alert-danger, [aria-invalid="true"], [class*="error" i], [class*="invalid" i]';
-  const errors = [...document.querySelectorAll(errSel)].filter(vis).map((e) => (e.innerText || '').trim()).filter((t) => t && t.length < 300).slice(0, 5);
+  const title = (document.title || '').trim();
+  const notMsg = 'title,head,html,body,h1,h2,h3,h4,h5,h6,header,nav';
+  const errors = [...document.querySelectorAll(errSel)].filter((e) => vis(e) && !e.matches(notMsg) && !e.closest('h1,h2,h3,h4,h5,h6,title,header,nav')).map((e) => (e.innerText || '').trim()).filter((t) => t && t.length < 300 && t !== title).slice(0, 5);
   const hit = /please (answer|select|choose|complete|enter|provide|respond)|(this|the) (question|field) is required|required (question|field)|you must (answer|select)|you missed|answer (all|every) question/i.exec(text);
   const groups = {};
   document.querySelectorAll('input[type=radio]').forEach((r) => { if (!r.name) return; const g = groups[r.name] || (groups[r.name] = { v: false, c: false }); if (vis(r) || (r.parentElement && vis(r.parentElement))) g.v = true; if (r.checked) g.c = true; });
@@ -125,7 +128,7 @@ export function selectSurveyTarget(targets, options = {}) {
         }
         return low.includes("prescreener") || low.includes("survey") || low.includes("screener") ||
                low.includes("decipher") || low.includes("qualtrics") || low.includes("samplicio") ||
-               low.includes("compassrose") || !host.includes("swagbucks.com");
+               low.includes("compassrose") || !isRewardPortalHost(host);
       } catch {
         return false;
       }
