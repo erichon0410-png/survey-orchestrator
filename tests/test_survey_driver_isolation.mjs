@@ -25,14 +25,14 @@ assert.ok(prepared3013.includes("NEVER fetch, scan, query, or connect to port 30
 assert.ok(prepared3013.includes("Start survey"), "Must include SurveyJunkie Start survey selector");
 assert.ok(prepared3013.includes("=== TAB HYGIENE & STRICT 3-TAB CEILING ==="), "Must include tab hygiene block");
 assert.ok(prepared3013.includes("Maximum 3 tabs open"), "Must specify max 3 tabs ceiling");
-assert.ok(!prepared3013.includes("Swagbucks (port"), "3013 prompt must not list Swagbucks launch selectors");
+assert.ok(!prepared3013.includes("SB reward cards"), "3013 prompt must not list Swagbucks launch selectors");
 
 // 3. Test preparePrompt for port 3017
 const prepared3017 = preparePrompt({ rawPrompt, port: 3017 });
 assert.ok(prepared3017.includes("http://127.0.0.1:3017/cdp/json"), "Must contain port 3017 CDP URL");
 assert.ok(prepared3017.includes("Start Survey"), "Must include Swagbucks Start Survey selector");
 assert.ok(prepared3017.includes("Issue B Resolution"), "Must include Issue B resolution instructions");
-assert.ok(!prepared3017.includes("SurveyJunkie (port"), "3017 prompt must not list SurveyJunkie launch selectors");
+assert.ok(!prepared3017.includes("or survey card"), "3017 prompt must not list SurveyJunkie launch selectors");
 
 // 4. Test buildNudgePrompt
 const nudge3013 = buildNudgePrompt(3013);
