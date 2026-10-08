@@ -122,8 +122,9 @@ async function getPageSignature(port, target) {
       const res = await send("Runtime.evaluate", {
         expression: `(() => {
           const h = document.querySelector('h1, h2, h3, legend, .cf-question__text, .question-text, [class*="question-title"]');
-          const txt = h ? h.innerText.trim().slice(0, 100) : document.body.innerText.trim().slice(0, 100);
-          return txt.replace(/\\s+/g, ' ');
+          const txt = h ? h.innerText.trim().slice(0, 150) : document.body.innerText.trim().slice(0, 150);
+          const url = location.pathname + location.search;
+          return (url + '|' + txt).replace(/\\s+/g, ' ');
         })()`,
         returnByValue: true,
       });
@@ -132,6 +133,44 @@ async function getPageSignature(port, target) {
       return "";
     }
   });
+}
+
+const FAILURE_MEMORY_PATH = path.join(process.cwd(), "reports", "failure_memory.json");
+
+function loadFailureMemory() {
+  try {
+    if (fs.existsSync(FAILURE_MEMORY_PATH)) {
+      return JSON.parse(fs.readFileSync(FAILURE_MEMORY_PATH, "utf-8"));
+    }
+  } catch {}
+  return {};
+}
+
+function recordFailure(signature, operation, attemptCount) {
+  const mem = loadFailureMemory();
+  const key = signature.slice(0, 200); // bound key length
+  if (!mem[key]) {
+    mem[key] = [];
+  }
+  mem[key].push({
+    operation,
+    attemptCount,
+    timestamp: new Date().toISOString(),
+  });
+  // Cap entries per signature to prevent unbounded growth
+  if (mem[key].length > 10) mem[key] = mem[key].slice(-10);
+  try {
+    fs.mkdirSync(path.dirname(FAILURE_MEMORY_PATH), { recursive: true });
+    fs.writeFileSync(FAILURE_MEMORY_PATH, JSON.stringify(mem, null, 2));
+  } catch (e) {
+    console.log(`[failure_memory] Write failed: ${e.message}`);
+  }
+}
+
+function getFailureHistory(signature) {
+  const mem = loadFailureMemory();
+  const key = signature.slice(0, 200);
+  return mem[key] || [];
 }
 
 async function handleInterstitialIfAny(port, target) {
@@ -201,26 +240,30 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           }).catch(() => {});
           await new Promise((r) => setTimeout(r, 2000));
         } else if (repeatSignatureCount >= 40) {
-          log(`Dead page / persistent stall detected (attempt ${repeatSignatureCount}/40, >2.5m). Recovering tab...`);
-          try {
-            const listRes = await fetch(`http://127.0.0.1:${port}/cdp/json`);
-            const allTargets = (await listRes.json()).filter(t => t.type === "page" || !t.type);
-            if (allTargets.length > 1 && surveyTarget.id) {
-              log(`Closing stalled survey tab: ${surveyTarget.url}`);
-              await fetch(`http://127.0.0.1:${port}/cdp/json/close/${surveyTarget.id}`);
-            } else {
-              log(`Navigating stalled single tab back to Swagbucks surveys dashboard...`);
-              await withCDPSession(port, { target: surveyTarget }, async (send) => {
-                await send("Page.navigate", { url: "https://www.swagbucks.com/surveys" });
-              });
-            }
-          } catch (recErr) {
-            log(`Tab recovery failed: ${recErr.message}`);
+          log(`Persistent stall detected (attempt ${repeatSignatureCount}/40). Recording blocked state. NOT closing tab.`);
+          // Record failure in persistent memory (Bug 3 integration)
+          recordFailure(currentSignature, "stall_timeout", repeatSignatureCount);
+          // Try one final recovery: dismiss modals + scroll to top
+          await detectAndDismissStallModals(port);
+          await withCDPSession(port, { target: surveyTarget }, async (send) => {
+            await send("Runtime.evaluate", { expression: "window.scrollTo(0, 0)" });
+          }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 3000));
+          // If still stuck after final attempt, navigate to dashboard (last resort)
+          const sigAfter = await getPageSignature(port, surveyTarget);
+          if (sigAfter === currentSignature) {
+            log(`Tab truly dead. Navigating to dashboard as last resort.`);
+            await withCDPSession(port, { target: surveyTarget }, async (send) => {
+              await send("Page.navigate", { url: "https://www.swagbucks.com/surveys" });
+            }).catch(() => {});
+            lastPageSignature = "";
+            repeatSignatureCount = 0;
+            await new Promise((r) => setTimeout(r, 4000));
+            continue;
           }
-          lastPageSignature = "";
+          // Page changed — reset and continue
+          lastPageSignature = sigAfter;
           repeatSignatureCount = 0;
-          await new Promise((r) => setTimeout(r, 4000));
-          continue;
         }
       } else {
         lastPageSignature = currentSignature;
