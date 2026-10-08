@@ -288,7 +288,12 @@ function checkAuthTimeouts(psLines) {
     // Read recent status log entries and check for auth issues
     const statusLog = path.join(LOGS_DIR, `agent_${port}_status.jsonl`);
     let lastAuthIssueMs = 0;
+    let lastProgressMs = 0;
     let authIssueCount = 0;
+    // Re-read the start time every tick: a cached value from before a driver restart made
+    // every restarted driver look "stuck for 30+ minutes" and got it killed once per minute.
+    agentStartTimes.delete(port);
+    const runStartMs = getAgentStartTime(port);
     
     try {
       if (fs.existsSync(statusLog)) {
@@ -321,13 +326,16 @@ function checkAuthTimeouts(psLines) {
                 note.includes("session")
               );
             
+            const entryMs = entry.ts ? new Date(entry.ts).getTime() : 0;
+            // Auth issues from before the current driver run are history, not a current stall.
+            if (runStartMs > 0 && entryMs > 0 && entryMs < runStartMs) break;
             if (isAuthIssue) {
               authIssueCount++;
-              // Try to extract timestamp
-              const ts = entry.ts ? new Date(entry.ts).getTime() : 0;
-              if (ts > lastAuthIssueMs) {
-                lastAuthIssueMs = ts;
+              if (entryMs > lastAuthIssueMs) {
+                lastAuthIssueMs = entryMs;
               }
+            } else if (/fast-path handled|survey_done|target_reached/.test(note + " " + event) && entryMs > lastProgressMs) {
+              lastProgressMs = entryMs;
             }
             
             // Stop scanning after finding enough recent entries or going back too far
@@ -338,7 +346,7 @@ function checkAuthTimeouts(psLines) {
         }
         
         // If we found auth issues and the last one was recent but long ago overall, terminate
-        if (authIssueCount >= 3 && lastAuthIssueMs > 0) {
+        if (authIssueCount >= 3 && lastAuthIssueMs > 0 && lastProgressMs <= lastAuthIssueMs) {
           const timeSinceLastAuthIssue = now - lastAuthIssueMs;
           
           // Only terminate if the auth issue persisted for more than AUTH_TIMEOUT_MS
