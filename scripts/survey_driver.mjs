@@ -223,6 +223,8 @@ function validateTargetMarker(markerPath) {
   return { valid: true, reason: "ok" };
 }
 
+export const LOOK_BACK = "LOOK BACK AT THE SURVEY PAGE AND ANALYZE WHAT IT HAS NOT COMPLETED: if Next/Continue did not advance the page (same URL/question, red validation text, 'please answer/select', required markers), do NOT click Next again. Call browser_inspect to re-read the page, list every unanswered or flagged question, answer each one, and only then click Next. Never click Next more than twice without the page changing.";
+
 export function buildNudgePrompt(port, platformName = PORT_TO_PLATFORM[port] || "Assigned Platform") {
   const instanceId = PORT_TO_BROWSER_INSTANCE[port] || "a16b6f08";
   const allPorts = [3013, 3014, 3015, 3016, 3017];
@@ -233,6 +235,7 @@ export function buildNudgePrompt(port, platformName = PORT_TO_PLATFORM[port] || 
     "ACT NOW: call browser_inspect to snapshot the page, then browser_interact to click a survey card on the dashboard and complete it end-to-end.",
     "Do NOT end your turn with a summary, question, or statement of inability. Keep driving questionnaires using browser_interact and browser_inspect",
     "until you complete one and hit your quota. Work until your completion quota for this run is met.",
+    LOOK_BACK,
   ].join(" ");
 }
 
@@ -1283,7 +1286,7 @@ function runTurn(argsArr) {
               stalledMs,
             });
           }
-          if (HARNESS === "dsh" && Date.now() - turnStartTime < 12 * 60 * 1000 && dshSessionRecentlyActive()) {
+          if (HARNESS === "dsh" && Date.now() - turnStartTime < 30 * 60 * 1000 && dshSessionRecentlyActive()) {
             consecutiveStallChecks = 0;
             log("info", "DOM unchanged but dsh session is still writing (model working); not killing", { port, stalledMs });
             return;
@@ -1484,6 +1487,14 @@ async function main() {
           let fastPathBounded = false;
           while (ENABLE_FASTPATH && (await isTargetPageActiveQuestionnaire(PORT))) {
             const fastRes = await attemptFastPath(PORT);
+            if (fastRes && !fastRes.handled && (fastRes.reason === "validation_unanswered" || fastRes.reason === "next_not_advancing")) {
+              fastPathBounded = true;
+              state.stuckNote = fastRes.reason === "validation_unanswered"
+                ? `System 1 stopped: Next did not advance and the page shows unanswered/flagged items ${JSON.stringify(fastRes.scan?.errors || []).slice(0, 300)} unanswered groups: ${JSON.stringify([...(fastRes.scan?.unansweredRadio || []), ...(fastRes.scan?.emptyRequired || [])]).slice(0, 200)}.`
+                : "System 1 stopped: clicking Next/Continue did not advance the page.";
+              log("warn", `system 1 stopped before another blind Next click (${fastRes.reason}); handing to System 2`, { reason: fastRes.reason, scan: fastRes.scan });
+              break;
+            }
             if (!fastRes || !fastRes.handled) {
               if (fastHandledCount === 0) {
                 log("info", `system 1 fast-path unhandled (${fastRes?.reason || "needs_system2"}); falling back to System 2`);
@@ -1568,9 +1579,13 @@ async function main() {
         }
       }
       const patchPath = PATCH_PATH || path.join(WS, "scripts", "survey_agent.patch.yml");
-      const currentPrompt = turn === 1
+      let currentPrompt = turn === 1
         ? promptText
         : `${promptText}\n\n=== NUDGE (Turn ${turn}/${MAX_TURNS}) ===\n${buildNudgePrompt(PORT)}`;
+      if (state.stuckNote) {
+        currentPrompt += `\n\n=== PAGE NOT ADVANCING ===\n${state.stuckNote} ${LOOK_BACK}`;
+        state.stuckNote = null;
+      }
       argsArr = [
         "--profile", "headless",
         "--patch", patchPath,

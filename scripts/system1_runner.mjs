@@ -19,6 +19,60 @@ try {
   WebSocket = (await import(path.join(os.homedir(), ".dsh", "profiles", "web", "node_modules", "ws", "index.js"))).default;
 }
 
+
+// --- Next-click guard -------------------------------------------------------
+// Clicking Next/Continue on a page that did not advance (validation error or
+// unanswered required questions) must not be repeated blindly.  We remember the
+// page signature of the last Next click; if the page is unchanged we re-scan for
+// validation errors / unanswered groups and refuse after MAX_BLIND_NEXT clicks.
+export const MAX_BLIND_NEXT = 2;
+const nextTracker = { sig: null, clicks: 0 };
+export function resetNextGuard() { nextTracker.sig = null; nextTracker.clicks = 0; }
+
+const SCAN_EXPR = `(() => {
+  const vis = (el) => { try { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; } catch (e) { return false; } };
+  const text = (document.body && document.body.innerText) || '';
+  const errSel = '[role=alert], .has-error, .validation-error, .field-error, .error-message, .cf-error, .alert-danger, [aria-invalid="true"], [class*="error" i], [class*="invalid" i]';
+  const errors = [...document.querySelectorAll(errSel)].filter(vis).map((e) => (e.innerText || '').trim()).filter((t) => t && t.length < 300).slice(0, 5);
+  const hit = /please (answer|select|choose|complete|enter|provide|respond)|(this|the) (question|field) is required|required (question|field)|you must (answer|select)|you missed|answer (all|every) question/i.exec(text);
+  const groups = {};
+  document.querySelectorAll('input[type=radio]').forEach((r) => { if (!r.name) return; const g = groups[r.name] || (groups[r.name] = { v: false, c: false }); if (vis(r) || (r.parentElement && vis(r.parentElement))) g.v = true; if (r.checked) g.c = true; });
+  const unansweredRadio = Object.keys(groups).filter((k) => groups[k].v && !groups[k].c);
+  const emptyRequired = [...document.querySelectorAll('input[required]:not([type=radio]):not([type=checkbox]):not([type=hidden]), textarea[required], select[required]')].filter((e) => vis(e) && !e.value).map((e) => e.name || e.id || e.tagName);
+  const names = [...document.querySelectorAll('input:not([type=hidden]), select, textarea')].filter(vis).map((e) => (e.name || e.id || e.type || e.tagName)).sort().join(',');
+  const sig = location.href + '|' + names + '|' + (names ? '' : text.slice(0, 300));
+  return { sig, errors, textHit: hit ? hit[0] : null, unansweredRadio, emptyRequired };
+})()`;
+
+export async function scanPageForUnanswered(send) {
+  const res = await send("Runtime.evaluate", { expression: SCAN_EXPR, returnByValue: true });
+  return res?.result?.value || null;
+}
+
+/**
+ * Decide whether a Next/Continue click may proceed.
+ * @returns {Promise<{allow: boolean, reason?: string, scan?: Object}>}
+ */
+export async function guardNextClick(send, { strict = false } = {}) {
+  let scan = null;
+  try { scan = await scanPageForUnanswered(send); } catch {}
+  if (!scan || typeof scan.sig !== "string") return { allow: true };
+  const prior = scan.sig === nextTracker.sig ? nextTracker.clicks : 0;
+  if (scan.sig !== nextTracker.sig) { nextTracker.sig = scan.sig; nextTracker.clicks = 0; }
+  const flagged = (scan.errors?.length || 0) + (scan.unansweredRadio?.length || 0) + (scan.emptyRequired?.length || 0) > 0 || !!scan.textHit;
+  const missing = (scan.unansweredRadio?.length || 0) + (scan.emptyRequired?.length || 0) > 0;
+  if ((prior >= 1 && flagged) || (strict && missing)) {
+    console.log(`[fastpath] NOT clicking Next: page unchanged/unanswered. errors=${JSON.stringify(scan.errors)} unansweredRadio=${JSON.stringify(scan.unansweredRadio)} emptyRequired=${JSON.stringify(scan.emptyRequired)}`);
+    return { allow: false, reason: "validation_unanswered", scan };
+  }
+  if (prior >= MAX_BLIND_NEXT) {
+    console.log(`[fastpath] NOT clicking Next: ${prior} clicks did not advance the page`);
+    return { allow: false, reason: "next_not_advancing", scan };
+  }
+  nextTracker.clicks++;
+  return { allow: true, scan };
+}
+
 function buildInstruction(decision, control) {
   if (!decision || !control) return "";
   const label = control.label || control.text || control.name || "the button";
@@ -396,6 +450,8 @@ async function runFastPath(send, options = {}) {
 
     let nextClicked = false;
     if (nextButton && options.allowSubmit !== false) {
+      const g = await guardNextClick(send);
+      if (!g.allow) return { handled: false, reason: g.reason, scan: g.scan, questionsAnswered, answeredLabels };
       const preSubmitDwell = 1500 + Math.floor(Math.random() * 1000);
       await sleepFn(preSubmitDwell);
       totalPacedMs += preSubmitDwell;
@@ -437,7 +493,10 @@ async function runFastPath(send, options = {}) {
        ((c.role === "button" || c.tag === "button") && !c.isSubmitOrNext))
     ).length || 0;
     if (nextBtn && actionableCount === 0) {
-      // Pure interstitial page — just click Continue/Next after reading dwell
+      // Pure interstitial page — but re-scan first: a "Continue" with hidden/unharvested
+      // unanswered questions or a validation error must not be clicked blindly.
+      const ig = await guardNextClick(send, { strict: true });
+      if (!ig.allow) return { handled: false, reason: ig.reason, scan: ig.scan };
       const interstitialDwell = 2000 + Math.floor(Math.random() * 2000);
       await sleepFn(interstitialDwell);
       await stealthClick(send, nextBtn, { ...options, isIframe: options.isIframe });
@@ -584,6 +643,8 @@ async function runFastPath(send, options = {}) {
       await sleepFn(schedule.preSubmitDwellMs);
       totalPacedMs += schedule.preSubmitDwellMs;
     }
+    const sg = await guardNextClick(send);
+    if (!sg.allow) return { handled: false, reason: sg.reason, scan: sg.scan };
     console.log(`[fastpath] Clicking next button: "${nextButton.label}"`);
     await stealthClick(send, nextButton, { ...options, isIframe: options.isIframe });
     nextClicked = true;

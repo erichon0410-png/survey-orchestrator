@@ -212,6 +212,7 @@ WORKFLOW:
      * You do NOT need to run a mandatory re-inspect/snapshot before clicking Next, Continue, or Submit.
      * You are permitted and encouraged to click Next, Continue, or Submit in the same interaction turn as answering the question, or via direct CSS selectors (`button[type="submit"]`, `input[value="Next"]`, `.next-btn`, `button:has-text('Next')`).
      * Only call `browser_inspect({ action: "observe" })` when navigating to a new question page or when next elements cannot be targeted directly.
+     * LOOK BACK AT THE SURVEY PAGE AND ANALYZE WHAT IT HAS NOT COMPLETED: if Next/Continue did not advance the page (same URL/question, red validation text, 'please answer/select', required markers), do NOT click Next again. Call browser_inspect to re-read the page, list every unanswered or flagged question, answer each one, and only then click Next. Never click Next more than twice without the page changing.
    - Vision coordinate click (for Canvas, custom sliders, CAPTCHA, or unselectable custom controls):
      Step A: Take a screenshot via `browser_inspect({ action: "screenshot", session: "<SESSION_ID>" })` (or scoped to `@eN`).
      Step B: Note the returned `captureId`. Determine the target [x, y] coordinates in original PNG pixels.
