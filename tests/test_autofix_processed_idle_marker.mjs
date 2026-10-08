@@ -14,7 +14,7 @@ fs.mkdirSync(path.join(root, "logs"), { recursive: true });
 try {
   // The inbox watcher archives reports into timestamped processed subdirectories.
   fs.writeFileSync(
-    path.join(processedDir, "3014_idle_today_20260925.json"),
+    path.join(processedDir, `3014_idle_today_${(()=>{const d=new Date();return d.getFullYear()+String(d.getMonth()+1).padStart(2,"0")+String(d.getDate()).padStart(2,"0");})()}.json`),
     JSON.stringify({ port: 3014, type: "idle_today" }),
   );
 

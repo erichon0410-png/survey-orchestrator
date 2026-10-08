@@ -59,7 +59,9 @@ function findMarker(baseDir, re) {
 
 // Check if an idle-today marker exists for the given port.
 function hasIdleTodayMarker(port, inboxDir) {
-  const re = new RegExp(`^${port}_idle_today_.*\\.json$`);
+  const d = new Date();
+  const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  const re = new RegExp(`^${port}_idle_today_${ymd}.*\\.json$`);
   return findMarker(inboxDir, re) !== null || findMarker(path.join(inboxDir, "..", "processed"), re) !== null;
 }
 

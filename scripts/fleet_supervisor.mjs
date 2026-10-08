@@ -198,7 +198,9 @@ function hasTargetMarker(port) {
 // Indicates the agent exhausted its nudge budget because no surveys are available
 // for this platform today. Supervisor should not restart for the rest of the day.
 function hasIdleTodayMarker(port) {
-  const re = new RegExp(`^${port}_idle_today_.*\\.json$`);
+  const d = new Date();
+  const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  const re = new RegExp(`^${port}_idle_today_${ymd}.*\\.json$`);
   return findMarker(INBOX, re) || findMarker(PROCESSED, re);
 }
 
