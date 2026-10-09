@@ -16,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
-import { withBidiClient } from "./cdp_readonly.mjs";
+import { checkWebDriverStatus, withBidiClient } from "./cdp_readonly.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -75,8 +75,14 @@ function isContainerRunning(containerName) {
 export async function checkBidiOnline(port, options = {}) {
   const timeoutMs = options.timeoutMs ?? 1200;
   try {
+    // Cold/read-only processes first check geckodriver HTTP; withBidiClient
+    // discovers /sessions (or validates the driver's published session record).
+    // An explicitly supplied transport/URL remains useful for offline diagnostics.
+    if (!options.bidi && !options.wsUrl && !process.env[`BIDI_WS_URL_${port}`] && !process.env.BIDI_WS_URL) {
+      options = { ...options, status: await checkWebDriverStatus(port, { ...options, timeoutMs }) };
+    }
     // Attach to an existing session only; status inspection must not launch a browser.
-    return await withBidiClient(port, { ...options, createSession: false, timeoutMs }, async bidi => {
+    return await withBidiClient(port, { ...options, createSession: false, adoptSession: false, ownedSessionId: null, timeoutMs }, async bidi => {
       const status = await bidi.bidi("session.status", {}, timeoutMs);
       // ready=false is normal when a session already exists, not a connectivity failure.
       return typeof status.result?.ready === "boolean";

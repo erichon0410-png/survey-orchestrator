@@ -13,8 +13,140 @@
 //
 // CLI: node scripts/cdp_readonly.mjs <port> [--host 127.0.0.1] [--preferred-hosts a.com,b.com] [--max-text 6000]
 
-import { writeSync } from "node:fs";
+import fs, { writeSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { BidiClient } from "./bidi_control.mjs";
+
+
+// /wd/ proxies the container's geckodriver HTTP listener on 4444.
+// webdriverUrl also permits a direct http://host:4444 endpoint in tooling/tests.
+export function webdriverBase(port, options = {}) {
+  return (options.webdriverUrl || process.env[`WEBDRIVER_URL_${port}`] ||
+    `http://${options.host || "127.0.0.1"}:${port}/wd`).replace(/\/$/, "");
+}
+function sessionRecordPath(port, options = {}) {
+  if (options.sessionFile === null) return null;
+  return options.sessionFile || path.join(process.env.SURVEY_ROOT ||
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), "logs", `bidi_session_${port}.json`);
+}
+function readSessionRecord(port, options) {
+  const file = sessionRecordPath(port, options);
+  if (!file) return null;
+  try {
+    const record = JSON.parse(fs.readFileSync(file, "utf8"));
+    return record.port === Number(port) && record.webdriverUrl === webdriverBase(port, options) ? record : null;
+  } catch { return null; }
+}
+function publishSession(port, session, options) {
+  const file = sessionRecordPath(port, options);
+  if (!file) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify({ port: Number(port), webdriverUrl: webdriverBase(port, options),
+      sessionId: session.sessionId, webSocketUrl: session.webSocketUrl }), { mode: 0o600, flag: "wx" });
+    fs.renameSync(temporary, file);
+  } finally { fs.rmSync(temporary, { force: true }); }
+}
+async function webdriverRequest(port, route, options = {}, init = {}) {
+  const response = await (options.fetchFn || fetch)(`${webdriverBase(port, options)}${route}`, {
+    ...init, method: init.method || "GET", signal: AbortSignal.timeout(options.timeoutMs || 30_000),
+  });
+  const payload = await response.json();
+  if (!response.ok || payload.value?.error) {
+    throw new Error(`geckodriver HTTP ${response.status}: ${payload.value?.message || payload.value?.error || JSON.stringify(payload)}`);
+  }
+  return payload.value;
+}
+export async function checkWebDriverStatus(port, options = {}) {
+  const status = await webdriverRequest(port, "/status", options);
+  if (typeof status?.ready !== "boolean") throw new Error("Invalid geckodriver /status response");
+  return status;
+}
+function sessionDetails(value) {
+  const sessionId = value?.sessionId || value?.id;
+  const webSocketUrl = value?.capabilities?.webSocketUrl || value?.webSocketUrl;
+  if (typeof sessionId !== "string" || !sessionId || typeof webSocketUrl !== "string" || !webSocketUrl) return null;
+  const socket = new URL(webSocketUrl);
+  if (!/^wss?:$/.test(socket.protocol)) throw new Error("BiDi WebSocket URL must use ws or wss");
+  return { sessionId, webSocketUrl, created: false };
+}
+/** GET-only discovery. Never launch a browser from a status/read-only process. */
+export async function discoverBidiSession(port, options = {}) {
+  const status = options.status || await checkWebDriverStatus(port, options);
+  if (status.ready) return null;
+  const candidates = [];
+  if (status.sessionId) candidates.push(status);
+  try {
+    const sessions = await webdriverRequest(port, "/sessions", options);
+    if (Array.isArray(sessions)) candidates.push(...sessions);
+  } catch (error) {
+    // Geckodriver need not implement the legacy /sessions route.
+    // Tolerate unsupported routes, not failed/auth-denied HTTP access.
+    if (!/HTTP (404|405)|unknown command/.test(error.message)) throw error;
+  }
+  for (const candidate of candidates) {
+    const details = sessionDetails(candidate);
+    if (details) return details;
+    const id = candidate.sessionId || candidate.id;
+    if (id) {
+      try {
+        const value = await webdriverRequest(port, `/session/${encodeURIComponent(id)}`, options);
+        const found = sessionDetails({ sessionId: id, capabilities: value?.capabilities || value });
+        if (found) return found;
+      } catch {}
+    }
+  }
+  // Independent readers use the published New Session response only after
+  // verifying that exact session with a standard GET command.
+  const published = readSessionRecord(port, options);
+  if (published) {
+    try {
+      await webdriverRequest(port, `/session/${encodeURIComponent(published.sessionId)}/url`, options);
+      return sessionDetails(published);
+    } catch { return null; }
+  }
+  return null;
+}
+export async function deleteBidiSession(port, session, options = {}) {
+  const response = await (options.fetchFn || fetch)(`${webdriverBase(port, options)}/session/${encodeURIComponent(session.sessionId)}`, {
+    method: "DELETE", signal: AbortSignal.timeout(options.timeoutMs || 30_000),
+  });
+  if (!response.ok) throw new Error(`BiDi session deletion HTTP ${response.status}`);
+  const record = readSessionRecord(port, options);
+  if (record?.sessionId === session.sessionId) fs.rmSync(sessionRecordPath(port, options), { force: true });
+}
+/** Deployment/owning driver only: HTTP readiness -> reuse or New Session -> publish. */
+export async function bootstrapBidiSession(port, options = {}) {
+  const deadline = Date.now() + (options.timeoutMs || 30_000);
+  let status, lastError;
+  do {
+    try { status = await checkWebDriverStatus(port, { ...options, timeoutMs: Math.max(1, deadline - Date.now()) }); break; }
+    catch (error) { lastError = error; }
+    if (Date.now() >= deadline) break;
+    await new Promise(resolve => setTimeout(resolve, Math.min(options.pollMs || 250, Math.max(1, deadline - Date.now()))));
+  } while (Date.now() < deadline);
+  if (!status) throw new Error(`geckodriver readiness timed out: ${lastError?.message || "unavailable"}`);
+  if (!status.ready) {
+    const existing = await discoverBidiSession(port, { ...options, status });
+    if (!existing) throw new Error(`BiDi session unavailable for port ${port}; geckodriver is busy but no session can be discovered`);
+    return existing;
+  }
+  const value = await webdriverRequest(port, "/session", options, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ capabilities: { alwaysMatch: { browserName: "firefox", webSocketUrl: true } } }),
+  });
+  try {
+    const details = sessionDetails(value);
+    if (!details) throw new Error("BiDi session missing sessionId or webSocketUrl");
+    publishSession(port, details, options);
+    return { ...details, created: true };
+  } catch (error) {
+    if (value?.sessionId) await deleteBidiSession(port, { sessionId: value.sessionId }, options);
+    throw error;
+  }
+}
 
 /** Connect to the bound browser. Only the owning driver may create a WebDriver session. */
 export async function connectBidi(port, options = {}) {
@@ -22,36 +154,47 @@ export async function connectBidi(port, options = {}) {
   const fetchFn = options.fetchFn || fetch;
   const timeoutMs = options.timeoutMs || 30_000;
   let wsUrl = options.wsUrl || process.env[`BIDI_WS_URL_${port}`] || process.env.BIDI_WS_URL;
-  let ownedSessionId = null;
+  let ownedSessionId = options.ownedSessionId || null;
   let releasePromise;
   let bidi;
   const releaseSession = () => {
     if (!ownedSessionId) return Promise.resolve();
     return releasePromise ||= (async () => {
-      const res = await fetchFn(`http://${host}:${port}/wd/session/${encodeURIComponent(ownedSessionId)}`, {
-        method: "DELETE", signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) throw new Error(`BiDi session deletion HTTP ${res.status}`);
+      await deleteBidiSession(port, { sessionId: ownedSessionId }, options);
     })();
   };
   try {
     if (!wsUrl) {
-      if (!options.createSession) throw new Error(`BiDi session unavailable for port ${port}; provide BIDI_WS_URL_${port} or a driver-owned bidi client`);
-      const res = await fetchFn(`http://${host}:${port}/wd/session`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ capabilities: { alwaysMatch: { browserName: "firefox", webSocketUrl: true } } }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const session = await res.json();
-      if (!res.ok) throw new Error(`BiDi session HTTP ${res.status}: ${JSON.stringify(session)}`);
-      ownedSessionId = session.value?.sessionId;
-      if (typeof ownedSessionId !== "string" || !ownedSessionId) throw new Error("BiDi session missing sessionId");
-      wsUrl = session.value?.capabilities?.webSocketUrl;
-      if (!wsUrl) throw new Error(`BiDi session missing webSocketUrl: ${JSON.stringify(session)}`);
+      if (!options.createSession || options.discoverSession) {
+        const existing = await discoverBidiSession(port, options);
+        if (existing) {
+          wsUrl = existing.webSocketUrl;
+          if (options.adoptSession) ownedSessionId = existing.sessionId;
+        }
+        if (!wsUrl && !options.createSession) throw new Error(`BiDi session unavailable for port ${port}; no active geckodriver session`);
+      }
+      if (!wsUrl) {
+        const res = await fetchFn(`${webdriverBase(port, options)}/session`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ capabilities: { alwaysMatch: { browserName: "firefox", webSocketUrl: true } } }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const session = await res.json();
+        if (!res.ok) throw new Error(`BiDi session HTTP ${res.status}: ${JSON.stringify(session)}`);
+        ownedSessionId = session.value?.sessionId;
+        if (typeof ownedSessionId !== "string" || !ownedSessionId) throw new Error("BiDi session missing sessionId");
+        wsUrl = session.value?.capabilities?.webSocketUrl;
+        if (!wsUrl) throw new Error(`BiDi session missing webSocketUrl: ${JSON.stringify(session)}`);
+        publishSession(port, { sessionId: ownedSessionId, webSocketUrl: wsUrl }, options);
+      }
     }
     // geckodriver returns its container-local address; retain the session path, not its host/port.
     const returned = new URL(wsUrl);
+    if (options.adoptSession && !ownedSessionId) {
+      const record = readSessionRecord(port, options);
+      if (record?.webSocketUrl === wsUrl) ownedSessionId = record.sessionId;
+    }
     if (!/^wss?:$/.test(returned.protocol)) throw new Error("BiDi WebSocket URL must use ws or wss");
     const socketPath = returned.pathname.replace(/^\/cdp(?=\/)/, "");
     wsUrl = `${returned.protocol}//${host}:${port}/cdp${socketPath}${returned.search}`;
@@ -174,6 +317,7 @@ export async function readContainer({
   bidi,
   wsUrl,
   clientFactory,
+  fetchFn, webdriverUrl, sessionFile,
 } = {}) {
   const fail = (error) => ({
     ok: false,
@@ -187,7 +331,7 @@ export async function readContainer({
 
   try {
     // Read-only callers NEVER bootstrap a session (that could launch a browser).
-    return await withBidiClient(port, { host, timeoutMs, bidi, wsUrl, clientFactory }, async client => {
+    return await withBidiClient(port, { host, timeoutMs, bidi, wsUrl, clientFactory, fetchFn, webdriverUrl, sessionFile }, async client => {
       const target = selectPageTarget(await client.targets(), { preferredHosts });
       if (!target) return fail("no real http(s) page target found");
       let screenshot_b64 = "";

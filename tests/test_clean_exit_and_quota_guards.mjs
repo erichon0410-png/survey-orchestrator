@@ -155,6 +155,7 @@ console.log("\n[Test 4] checkIdleTimeouts terminates idle agent and sets idle_to
     logsDir: testLogs,
     inboxDir: testInbox,
     now: Date.now(),
+    killDriver: () => {}, // Never kill live fleet processes in unit tests.
     idleTimeoutMs: 60 * 60 * 1000, // 60 min
   });
 
@@ -175,6 +176,7 @@ console.log("\n[Test 4] checkIdleTimeouts terminates idle agent and sets idle_to
     logsDir: testLogs,
     inboxDir: testInbox,
     now: Date.now(),
+    killDriver: () => {}, // Never kill live fleet processes in unit tests.
     idleTimeoutMs: 60 * 60 * 1000,
   });
   assert.strictEqual(secondPass.length, 0, "Second pass should not re-terminate already idle-marked port");

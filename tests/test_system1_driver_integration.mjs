@@ -489,7 +489,7 @@ test("Owned WebDriver sessions are deleted on close and connection failure, borr
     return { ok: true, json: async () => ({ value: { sessionId: "owned-a", capabilities: { webSocketUrl: "ws://localhost:9222/session/owned-a" } } }) };
   };
   const fixture = await fakeBidi();
-  const client = await readonly.connectBidi(3013, { createSession: true, fetchFn: fakeFetch, clientFactory: () => fixture.bidi });
+  const client = await readonly.connectBidi(3013, { createSession: true, sessionFile: null, fetchFn: fakeFetch, clientFactory: () => fixture.bidi });
   await client.close();
   await client.close();
   assert.deepEqual(requests, [
@@ -499,7 +499,7 @@ test("Owned WebDriver sessions are deleted on close and connection failure, borr
   assert.equal(fixture.closed, 1, "Owner cleanup must be idempotent");
   requests.length = 0;
   let transportClosed = 0;
-  await assert.rejects(readonly.connectBidi(3013, { createSession: true, fetchFn: fakeFetch,
+  await assert.rejects(readonly.connectBidi(3013, { createSession: true, sessionFile: null, fetchFn: fakeFetch,
     clientFactory: () => ({ connect: async () => { throw new Error("socket failed"); }, close: async () => { transportClosed++; } }),
   }), /socket failed/);
   assert.equal(transportClosed, 1);
@@ -510,13 +510,13 @@ test("Owned WebDriver sessions are deleted on close and connection failure, borr
   await attached.close();
   assert.equal(requests.length, 0, "Attaching to an existing session must never delete it");
   const malformedRequests = [];
-  await assert.rejects(readonly.connectBidi(3013, { createSession: true, fetchFn: async (url, options) => {
+  await assert.rejects(readonly.connectBidi(3013, { createSession: true, sessionFile: null, fetchFn: async (url, options) => {
     malformedRequests.push(options.method);
     return { ok: true, json: async () => ({ value: { sessionId: "malformed", capabilities: {} } }) };
   } }), /missing webSocketUrl/);
   assert.deepEqual(malformedRequests, ["POST", "DELETE"], "A malformed bootstrap must still release its created session");
   const deleteFailure = await fakeBidi();
-  const deleteFailureClient = await readonly.connectBidi(3013, { createSession: true, clientFactory: () => deleteFailure.bidi, fetchFn: async (url, options) => {
+  const deleteFailureClient = await readonly.connectBidi(3013, { createSession: true, sessionFile: null, clientFactory: () => deleteFailure.bidi, fetchFn: async (url, options) => {
     if (options.method === "DELETE") return { ok: false, status: 503 };
     return fakeFetch(url, options);
   } });
@@ -529,7 +529,7 @@ test("BiDi connection bootstrap uses WebDriver HTTP and remaps the returned sock
   let constructed;
   const calls = [];
   const bidi = await readonly.connectBidi(3013, {
-    createSession: true,
+    createSession: true, sessionFile: null,
     fetchFn: async (url, options) => {
       calls.push([url, options]);
       return { ok: true, json: async () => ({ value: { sessionId: "session-a", capabilities: { webSocketUrl: "ws://localhost:9222/session/session-a" } } }) };

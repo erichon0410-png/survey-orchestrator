@@ -49,9 +49,10 @@ import { fileURLToPath } from "node:url";
 import { createEventPublisher } from "./observability_hub.mjs";
 import { normalizeCodexLine } from "./fleet_events.mjs";
 import { tryExecuteFastPath } from "./system1_runner.mjs";
-import { connectBidi, withBidiClient, bidiPageTargets, closeBidiTab, isPageContext, createBidiSend } from "./cdp_readonly.mjs";
+import { bootstrapBidiSession, connectBidi, withBidiClient, bidiPageTargets, closeBidiTab, isPageContext, createBidiSend } from "./cdp_readonly.mjs";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
+import { stealthBezierDispatchBidi } from "./stealth_mouse.mjs";
 
 let driverBidi = null;
 let agentBidiInterface = null;
@@ -103,7 +104,9 @@ export async function createAgentBidiInterface({ port, bidi, token = randomBytes
       if (context == null || context === "") throw new Error("Explicit context is required for bound browser actions");
       if (!contexts.has(context)) throw new Error("Context is not in the bound browser");
       if (method === "navigate" && isWrongPortal(port, args[0])) throw new Error("Wrong platform for the bound browser");
-      const result = method === "closeTab" ? await closeBidiTab(bidi, args[0]) : await bidi[method](...args);
+      const result = method === "closeTab" ? await closeBidiTab(bidi, args[0])
+        : method === "click" ? await stealthBezierDispatchBidi(bidi, context, { x: args[0], y: args[1] })
+        : await bidi[method](...args);
       reply(200, { result: result ?? null });
     } catch (error) { reply(400, { error: String(error?.message || error) }); }
   });
@@ -1454,7 +1457,10 @@ async function main() {
   try { fs.writeFileSync(AGENT_STDERR_LOG, "", "utf-8"); } catch {}
 
   try {
-    driverBidi = await connectBidi(PORT, { createSession: true });
+    // Deploy publishes the HTTP New Session result. A standalone driver performs
+    // the same HTTP bootstrap; either path adopts exactly one existing session.
+    const session = await bootstrapBidiSession(PORT);
+    driverBidi = await connectBidi(PORT, { wsUrl: session.webSocketUrl, ownedSessionId: session.sessionId });
     agentBidiInterface = await createAgentBidiInterface({ port: PORT, bidi: driverBidi });
   } catch (error) {
     writeTechIssue("bidi_session_unavailable", String(error));

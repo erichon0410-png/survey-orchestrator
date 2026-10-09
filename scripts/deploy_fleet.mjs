@@ -11,27 +11,13 @@
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { withBidiClient } from "./cdp_readonly.mjs";
+import { bootstrapBidiSession, deleteBidiSession } from "./cdp_readonly.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const ORCH_PATH = process.env.DSH_ORCHESTRATOR || path.join(os.homedir(), ".dsh", "plugins", "dsh-survey-orchestrator", "lib", "orchestrator.js");
 const { FLEET, deployAgent } = await import(ORCH_PATH);
-import fs from "node:fs";
-import { execSync, spawn } from "node:child_process";
-
-// Ensure bsk_relay is running so container browser extensions can bridge to bsk daemon
-try {
-  const p = execSync("pgrep -f 'scripts/bsk_relay.mjs' || true", { encoding: "utf-8" }).trim();
-  if (!p) {
-    const relayScript = path.join(ROOT, "scripts", "bsk_relay.mjs");
-    if (fs.existsSync(relayScript)) {
-      const child = spawn("node", [relayScript], { detached: true, stdio: "ignore" });
-      child.unref();
-      console.log(`[bsk_relay] Auto-started bsk relay daemon (PID ${child.pid})`);
-    }
-  }
-} catch {}
+import { execFileSync } from "node:child_process";
 
 const args = process.argv.slice(2);
 let singlePort = null;
@@ -57,28 +43,38 @@ console.log(`🚀 Deploying ${ports.length} survey agent(s): [${ports.join(", ")
 
 for (const port of ports) {
   const item = FLEET.find(f => f.port === Number(port));
+  if (![3013, 3014].includes(Number(port))) {
+    console.warn(`Port ${port} is inactive or unsupported. Skipping.`);
+    continue;
+  }
   if (!item) {
     console.warn(`⚠️  Port ${port} not found in fleet configuration. Skipping.`);
     continue;
   }
+  let session;
+  const binding = `BIDI_WS_URL_${port}`;
+  const previous = process.env[binding];
   try {
-    // Read-only probe via BidiClient; attach to the configured existing session.
-    // Do not create/delete sessions or launch a browser from deployment readiness.
-    await withBidiClient(port, { timeoutMs: 5000 }, async bidi => {
-      const status = await bidi.bidi("session.status", {}, 5000);
-      if (typeof status.result?.ready !== "boolean") {
-        throw new Error("Invalid BiDi session.status response");
-      }
-      // ready=false is normal for an existing session: no new session can be created.
-    });
+    // Start only the selected service. Explicit service selection permits 3014's
+    // compose profile without bringing up inactive ports or an entire old fleet.
+    const service = `browser-${String(Number(port) - 3010).padStart(2, "0")}`;
+    execFileSync("docker", ["compose", "up", "-d", service], { cwd: ROOT, timeout: 60_000, stdio: "ignore" });
+    session = await bootstrapBidiSession(port, { timeoutMs: 30_000 });
+    // deployAgent inherits the environment for its detached survey_driver child.
+    // Publish also supports independent status/read-only processes, not just children.
+    process.env[binding] = session.webSocketUrl;
     const res = await deployAgent(item, ROOT);
-    if (res.ok) {
-      console.log(`✅ [Port ${port}] Deployed ${item.platform} (${item.container}) -> Driver PID: ${res.pid}`);
-    } else {
-      console.error(`❌ [Port ${port}] Deployment failed:`, res.error);
-    }
+    if (!res.ok) throw new Error(res.error || "Driver deployment failed");
+    console.log(`✅ [Port ${port}] Deployed ${item.platform} (${item.container}) -> Driver PID: ${res.pid}`);
   } catch (e) {
+    if (session?.created) {
+      try { await deleteBidiSession(port, session); }
+      catch (cleanup) { console.error(`❌ [Port ${port}] Bootstrap cleanup error:`, cleanup.message); }
+    }
     console.error(`❌ [Port ${port}] Deployment error:`, e.message);
+  } finally {
+    if (previous === undefined) delete process.env[binding];
+    else process.env[binding] = previous;
   }
 }
 

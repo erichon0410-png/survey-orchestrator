@@ -28,10 +28,10 @@ import {
 console.log("\n[Test 1] FLEET port isolation...");
 {
   assert.ok(Array.isArray(FLEET), "FLEET must be an array");
-  assert.strictEqual(FLEET.length, 2, "FLEET must contain exactly 2 ports");
+  assert.strictEqual(FLEET.length, 1, "FLEET must default to one memory-safe agent");
   const ports = FLEET.map((f) => f.port).sort((a, b) => a - b);
-  assert.deepStrictEqual(ports, [3013, 3014], "FLEET must contain ONLY ports 3013 and 3014");
-  console.log("  ✓ FLEET contains ONLY active ports 3013 and 3014");
+  assert.deepStrictEqual(ports, [3013], "3014 must require explicit opt-in");
+  console.log("  ✓ FLEET defaults to 3013 only; parallel opt-in is separately covered");
 }
 
 // [Test 2] checkIdleTimeouts supports temporary 15m cooldowns rather than writing permanent idle_today ban files
@@ -61,6 +61,7 @@ console.log("\n[Test 2] checkIdleTimeouts with useCooldown: true...");
     logsDir: testLogs,
     inboxDir: testInbox,
     now,
+    killDriver: () => {}, // Never kill live fleet processes in unit tests.
     idleTimeoutMs: 60 * 60 * 1000,
     useCooldown: true,
     cooldownMs: 15 * 60 * 1000,
@@ -85,6 +86,7 @@ console.log("\n[Test 2] checkIdleTimeouts with useCooldown: true...");
     logsDir: testLogs,
     inboxDir: testInbox,
     now,
+    killDriver: () => {}, // Never kill live fleet processes in unit tests.
     idleTimeoutMs: 60 * 60 * 1000,
     useCooldown: true,
   });

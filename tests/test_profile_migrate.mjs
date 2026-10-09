@@ -10,18 +10,18 @@ import {
 } from '../scripts/profile_migrate.mjs';
 
 // Construct vectors locally; no browser, profile volume, network, or cookie injection.
-function encryptV10(plaintext, iv = Buffer.alloc(16, 0x42)) {
+function encryptV10(plaintext, iv = Buffer.alloc(16, 0x20)) {
   const key = crypto.pbkdf2Sync('peanuts', 'saltysalt', 1, 16, 'sha1');
   const cipher = crypto.createCipheriv('aes-128-cbc', key, iv);
   return Buffer.concat([
-    Buffer.from('v10'), iv, cipher.update(plaintext), cipher.final(),
+    Buffer.from('v10'), cipher.update(plaintext), cipher.final(),
   ]);
 }
 
 function row(overrides = {}) {
   return {
     host_key: '.swagbucks.com', name: 'session', value: 'abc', path: '/account',
-    is_secure: 1, is_httponly: 1, expires: 1_700_000_000_987_654, samesite: 1,
+    is_secure: 1, is_httponly: 1, expires_utc: 13_344_473_600_987_654n, samesite: 1,
     ...overrides,
   };
 }
@@ -34,12 +34,12 @@ function sqliteFixture(t, rows) {
   try {
     db.exec(`CREATE TABLE cookies (
       host_key TEXT, name TEXT, value TEXT, path TEXT, is_secure INTEGER,
-      is_httponly INTEGER, expires INTEGER, samesite INTEGER, encrypted_value BLOB
+      is_httponly INTEGER, expires_utc INTEGER, samesite INTEGER, encrypted_value BLOB
     )`);
     const insert = db.prepare('INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
     for (const cookie of rows) {
       insert.run(cookie.host_key, cookie.name, cookie.value, cookie.path,
-        cookie.is_secure, cookie.is_httponly, cookie.expires, cookie.samesite,
+        cookie.is_secure, cookie.is_httponly, cookie.expires_utc, cookie.samesite,
         cookie.encrypted_value);
     }
   } finally {
@@ -57,10 +57,9 @@ test('deriveKeyV10 returns the fixed 16-byte PBKDF2 key', () => {
   assert.deepEqual(key, crypto.pbkdf2Sync('peanuts', 'saltysalt', 1, 16, 'sha1'));
 });
 
-test('decryptCookieValue round-trips v10 AES-128-CBC with a 16-byte embedded IV', () => {
-  const plaintext = 'session-token-abc';
-  for (const iv of [Buffer.alloc(16, 0x42), Buffer.alloc(16, 0x19)]) {
-    assert.equal(decryptCookieValue(encryptV10(Buffer.from(plaintext), iv), deriveKeyV10()), plaintext);
+test('decryptCookieValue uses the fixed 16-space IV with ciphertext immediately after v10', () => {
+  for (const plaintext of ['', 'abc', 'session-token-abc', 'literal+value/你好😀', '100% done']) {
+    assert.equal(decryptCookieValue(encryptV10(Buffer.from(plaintext)), deriveKeyV10()), plaintext);
   }
 });
 
@@ -77,18 +76,17 @@ test('toBiDiCookies maps a decrypted row to the exact BiDi cookie shape', () => 
   assert.equal(Object.hasOwn(toBiDiCookies([row()])[0], 'expires'), false);
 });
 
-test('toBiDiCookies handles schema-v24 hash removal before URL decoding', () => {
-  const plaintext = Buffer.concat([
-    Buffer.from([0x80, 0xff, 0x01]), Buffer.from('session%3Dhello%20world'),
-  ]);
-  const value = decryptCookieValue(encryptV10(plaintext), deriveKeyV10());
-  assert.equal(value, 'session=hello world');
-  assert.equal(toBiDiCookies([row({ value, schema_version: 24 })])[0].value, 'session=hello world');
-  assert.equal(toBiDiCookies([row({ value: 'val', schema_version: 24 })])[0].value, 'val');
-});
-
-test('decryptCookieValue strips a v24 prefix even for an empty cookie value', () => {
-  assert.equal(decryptCookieValue(encryptV10(Buffer.from([0x80, 0xff, 0x01])), deriveKeyV10()), '');
+test('decryptCookieValue strips and validates the full SHA-256 domain hash only for schema v24', () => {
+  const hostKey = '.swagbucks.com';
+  const hash = crypto.createHash('sha256').update(hostKey).digest();
+  for (const value of ['', 'session%3Dhello%20world']) {
+    const encrypted = encryptV10(Buffer.concat([hash, Buffer.from(value)]));
+    assert.equal(decryptCookieValue(encrypted, deriveKeyV10(), { schemaVersion: 24, hostKey }),
+      value ? 'session=hello world' : '');
+    assert.throws(() => decryptCookieValue(encrypted, deriveKeyV10(), { schemaVersion: 24, hostKey: 'wrong.com' }), /domain hash/);
+  }
+  // Legacy values beginning with a high byte must not be mistaken for a v24 marker.
+  assert.equal(decryptCookieValue(encryptV10(Buffer.from('long legacy cookie stays intact')), deriveKeyV10()), 'long legacy cookie stays intact');
 });
 
 test('decryptCookieValue rejects v11 with a clear OS-backed key error', () => {
@@ -101,16 +99,16 @@ test('decryptCookieValue rejects unknown encryption prefixes', () => {
 });
 
 test('decryptCookieValue rejects truncated v10 envelopes', () => {
-  assert.throws(() => decryptCookieValue(Buffer.concat([Buffer.from('v10'), Buffer.alloc(16)]), deriveKeyV10()),
-    { message: 'Invalid v10 cookie: expected a 16-byte IV and non-empty AES-CBC ciphertext in 16-byte blocks' });
+  assert.throws(() => decryptCookieValue(Buffer.concat([Buffer.from('v10'), Buffer.alloc(15)]), deriveKeyV10()),
+    { message: 'Invalid v10 cookie: expected non-empty AES-CBC ciphertext in 16-byte blocks' });
 });
 
-test('toBiDiCookies defaults path, preserves host-only domains, and converts zero expiry', () => {
+test('toBiDiCookies defaults path, preserves host-only domains, and omits session cookie expiry', () => {
   assert.deepEqual(toBiDiCookies([row({
-    host_key: 'example.com', value: '', path: '', is_secure: 0, is_httponly: 0, expires: 0, samesite: -1,
+    host_key: 'example.com', value: '', path: '', is_secure: 0, is_httponly: 0, expires_utc: 0n, samesite: -1,
   })]), [{
     name: 'session', value: '', domain: 'example.com', path: '/', secure: false,
-    httpOnly: false, expiry: 0, sameSite: undefined,
+    httpOnly: false, sameSite: undefined,
   }]);
   assert.deepEqual(toBiDiCookies([]), []);
 });
@@ -120,20 +118,23 @@ test('toBiDiCookies maps Chromium samesite independently of same_party', () => {
   assert.deepEqual(output.map(cookie => cookie.sameSite), [undefined, 'none', 'lax', 'strict', undefined]);
 });
 
-test('decryptChromiumCookies decrypts synthetic SQLite rows without modifying the database', t => {
+test('decryptChromiumCookies reads real schema-v24 rows and 64-bit expiry without modifying the database', t => {
+  const hash = crypto.createHash('sha256').update('.swagbucks.com').digest();
   const cookiesPath = sqliteFixture(t, [
-    row({ value: '', encrypted_value: encryptV10(Buffer.from('cookie%3Dabc')) }),
-    row({ name: 'plaintext', value: 'raw%20value', encrypted_value: Buffer.alloc(0) }),
-    row({ name: 'v24', value: '', encrypted_value: encryptV10(Buffer.concat([
-      Buffer.from([0x80, 0xff, 0x01]), Buffer.from('v24%20value'),
-    ])) }),
+    row({ value: '', encrypted_value: encryptV10(Buffer.concat([hash, Buffer.from('cookie%3Dabc')])) }),
+    row({ name: 'plaintext', value: 'raw%20value', encrypted_value: Buffer.alloc(0), expires_utc: 0n }),
+    row({ name: 'v24', value: '', encrypted_value: encryptV10(Buffer.concat([hash, Buffer.from('v24%20value')])) }),
   ]);
+  const db = new DatabaseSync(cookiesPath);
+  db.exec("CREATE TABLE meta (key TEXT, value TEXT); INSERT INTO meta VALUES ('version', '24')");
+  db.close();
   const before = fs.readFileSync(cookiesPath);
   const entriesBefore = fs.readdirSync(path.dirname(cookiesPath));
   const result = decryptChromiumCookies(cookiesPath);
-  assert.equal(result.length, 3);
   assert.deepEqual(result.map(cookie => cookie.value), ['cookie=abc', 'raw%20value', 'v24 value']);
   assert.deepEqual(result[0], toBiDiCookies([row({ value: 'cookie=abc' })])[0]);
+  assert.equal(result[0].expiry, 1_700_000_000);
+  assert.equal(Object.hasOwn(result[1], 'expiry'), false);
   assert.deepEqual(fs.readFileSync(cookiesPath), before);
   assert.deepEqual(fs.readdirSync(path.dirname(cookiesPath)), entriesBefore);
 });

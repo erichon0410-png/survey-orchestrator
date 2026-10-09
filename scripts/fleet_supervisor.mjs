@@ -25,9 +25,10 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { execSync } from "node:child_process";
+import { execSync, execFileSync } from "node:child_process";
 import { syncEarnings } from "./earnings_sync.mjs";
-import { createAutoFixer } from "./auto_fixer.mjs";
+import { createAutoFixer, getStallModalScript } from "./auto_fixer.mjs";
+import { checkWebDriverStatus, bootstrapBidiSession, deleteBidiSession, withBidiClient, bidiPageTargets, selectPageTarget } from "./cdp_readonly.mjs";
 import { driverKillPattern } from "./driver_kill.mjs";
 import { createEventHub } from "./observability_hub.mjs";
 import { cleanupScreenshots } from "./cleanup_screenshots.mjs";
@@ -43,9 +44,69 @@ const ROOT = process.env.SURVEY_ROOT || path.resolve(__dirname, "..");
 // The orchestrator plugin lives under the user's home (~/.dsh/...). Resolve it from
 // $HOME so this works on any machine; override with DSH_ORCHESTRATOR if relocated.
 const ORCH_PATH = process.env.DSH_ORCHESTRATOR || path.join(os.homedir(), ".dsh", "plugins", "dsh-survey-orchestrator", "lib", "orchestrator.js");
-const { FLEET: rawFleet, deployAgent, ensureFleetRunning, isContainerRunning, checkCdp, relaunchChromium } = await import(ORCH_PATH);
-const ACTIVE_PORTS = new Set([3013, 3014]);
+const { FLEET: rawFleet, deployAgent: pluginDeployAgent, isContainerRunning } = await import(ORCH_PATH);
+export function selectSupervisorPorts(args = process.argv.slice(2), env = process.env) {
+  const single = args.indexOf("--single");
+  if (single >= 0) {
+    const port = Number(args[single + 1]);
+    if (![3013, 3014].includes(port)) throw new Error(`Port ${port} is inactive or unsupported`);
+    return [port];
+  }
+  return args.includes("--parallel") || env.FLEET_PARALLEL === "1" ? [3013, 3014] : [3013];
+}
+const ACTIVE_PORTS = new Set(selectSupervisorPorts());
 export const FLEET = rawFleet.filter((f) => ACTIVE_PORTS.has(f.port));
+
+export async function checkBidiReadiness(port, options = {}) {
+  try { const status = await checkWebDriverStatus(port, { timeoutMs: 3000, ...options }); return { ok: true, status }; }
+  catch (error) { return { ok: false, error: String(error?.message || error) }; }
+}
+function camoufoxService(container) {
+  const item = rawFleet.find(f => f.container === container);
+  if (!item || ![3013, 3014].includes(item.port)) throw new Error(`Inactive or unsupported container: ${container}`);
+  return `browser-${String(item.port - 3010).padStart(2, "0")}`;
+}
+export async function restartCamoufoxContainer(container, options = {}) {
+  try {
+    (options.execFileSync || execFileSync)("docker", ["compose", "restart", camoufoxService(container)],
+      { cwd: options.root || ROOT, timeout: 60_000, stdio: "ignore" });
+    return { ok: true };
+  } catch (error) { return { ok: false, error: String(error?.message || error) }; }
+}
+async function ensureFleetRunning() {
+  // Camoufox/geckodriver are owned exclusively by the selected compose services.
+  // Do not call the plugin helper that iterates the old fleet and launches Chromium.
+  for (const item of FLEET) {
+    if (await isContainerRunning(item.container) && (await checkBidiReadiness(item.port)).ok) continue;
+    execFileSync("docker", ["compose", "up", "-d", camoufoxService(item.container)],
+      { cwd: ROOT, timeout: 60_000, stdio: "ignore" });
+  }
+}
+async function deployAgent(item, root = ROOT) {
+  if (!ACTIVE_PORTS.has(item.port)) return { ok: false, error: `Inactive port ${item.port}` };
+  let session;
+  const key = `BIDI_WS_URL_${item.port}`;
+  const previous = process.env[key];
+  try {
+    session = await bootstrapBidiSession(item.port);
+    process.env[key] = session.webSocketUrl;
+    const result = await pluginDeployAgent(item, root);
+    if (!result.ok && session.created) await deleteBidiSession(item.port, session);
+    return result;
+  } catch (error) {
+    if (session?.created) { try { await deleteBidiSession(item.port, session); } catch {} }
+    return { ok: false, error: String(error?.message || error) };
+  } finally {
+    if (previous === undefined) delete process.env[key]; else process.env[key] = previous;
+  }
+}
+async function dismissStallModalBidi(port) {
+  return withBidiClient(port, {}, async bidi => {
+    const target = selectPageTarget(await bidiPageTargets(bidi));
+    if (!target) return { detected: false };
+    return bidi.evaluate(getStallModalScript(), target.context || target.id);
+  });
+}
 const LOGS_DIR = path.join(ROOT, "logs");
 const INBOX = path.join(ROOT, "reports", "inbox");
 const PROCESSED = path.join(ROOT, "reports", "processed");
@@ -88,7 +149,9 @@ const autoFixer = createAutoFixer({
   root: ROOT,
   inboxDir: INBOX,
   logFile: path.join(LOGS_DIR, "autofix.log"),
-  probes: { isContainerRunning, checkCdp, relaunchChromium, deployAgent, isPortAlive, hasTargetMarker },
+  // Adapter keys retain the auto-fixer contract without invoking CDP/Chromium.
+  probes: { isContainerRunning, checkCdp: checkBidiReadiness, relaunchChromium: restartCamoufoxContainer,
+    deployAgent, isPortAlive, hasTargetMarker, detectAndDismissStallModals: dismissStallModalBidi },
 });
 
 const POLL_MS = 30_000;
@@ -525,6 +588,7 @@ export function checkIdleTimeouts(psLines, options = {}) {
   const inboxDir = options.inboxDir || INBOX;
   const processedDir = options.processedDir || PROCESSED;
   const idleTimeoutMs = options.idleTimeoutMs || IDLE_TIMEOUT_MS;
+  const killDriver = options.killDriver || (port => execSync(`pkill -f "${driverKillPattern(port)}" || true`));
   const useCooldown = options.useCooldown !== undefined ? options.useCooldown : !options.inboxDir;
   const cooldownMs = options.cooldownMs || IDLE_COOLDOWN_MS;
   const terminated = [];
@@ -583,7 +647,7 @@ export function checkIdleTimeouts(psLines, options = {}) {
 
         // Kill the agent process so it can rest and recover
         try {
-          execSync(`pkill -f "${driverKillPattern(port)}" || true`);
+          killDriver(port);
           publishSupervisorEvent("idle_timeout_cooldown", `port ${port} idle for ${idleMinutes}m; entered ${Math.round(cooldownMs / 60000)}m cooldown`, { port, idleMinutes, cooldownMs });
         } catch (e) {
           appendSupervisorLog({ ts: iso(), port, action: "idle_kill_failed", error: String(e) });
@@ -620,7 +684,7 @@ export function checkIdleTimeouts(psLines, options = {}) {
 
         // 3. Kill the agent process
         try {
-          execSync(`pkill -f "${driverKillPattern(port)}" || true`);
+          killDriver(port);
           publishSupervisorEvent("idle_timeout_terminate", `port ${port} terminated: no earnings for ${idleMinutes}m; marked idle today`, { port, idleMinutes });
         } catch (e) {
           appendSupervisorLog({ ts: iso(), port, action: "idle_kill_failed", error: String(e) });
