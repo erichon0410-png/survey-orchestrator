@@ -1,10 +1,13 @@
 services:
   browser-03:
     container_name: SurveyCompleter-gmail-03
-    image: survey-orchestrator-chromium:latest
+    image: survey-orchestrator-camoufox-3013:latest
     build:
       context: .
-      dockerfile: docker/Dockerfile.chromium
+      dockerfile: docker/Dockerfile.camoufox
+      args:
+        - INSTANCE_ID=d57902d5
+    mem_limit: 2g
     restart: unless-stopped
     ports:
       - "127.0.0.1:3013:3000"
@@ -23,11 +26,16 @@ services:
       - mpt-gmail-03-config:/config
 
   browser-04:
+    # Second active browser is an explicit opt-in.
+    profiles: [parallel]
     container_name: SurveyCompleter-gmail-04
-    image: survey-orchestrator-chromium:latest
+    image: survey-orchestrator-camoufox-3014:latest
     build:
       context: .
-      dockerfile: docker/Dockerfile.chromium
+      dockerfile: docker/Dockerfile.camoufox
+      args:
+        - INSTANCE_ID=73ac693e
+    mem_limit: 2g
     restart: unless-stopped
     ports:
       - "127.0.0.1:3014:3000"
@@ -46,11 +54,16 @@ services:
       - mpt-gmail-04-config:/config
 
   browser-05:
+    # Reserved/inactive per AGENTS.md: do not deploy ports 3015-3017.
+    profiles: [inactive]
     container_name: SurveyCompleter-gmail-05
-    image: survey-orchestrator-chromium:latest
+    image: survey-orchestrator-camoufox-3015:latest
     build:
       context: .
-      dockerfile: docker/Dockerfile.chromium
+      dockerfile: docker/Dockerfile.camoufox
+      args:
+        - INSTANCE_ID=a16b6f08
+    mem_limit: 2g
     restart: unless-stopped
     ports:
       - "127.0.0.1:3015:3000"
@@ -69,11 +82,16 @@ services:
       - mpt-gmail-05-config:/config
 
   browser-06:
+    # Reserved/inactive per AGENTS.md: do not deploy ports 3015-3017.
+    profiles: [inactive]
     container_name: SurveyCompleter-gmail-06
-    image: survey-orchestrator-chromium:latest
+    image: survey-orchestrator-camoufox-3016:latest
     build:
       context: .
-      dockerfile: docker/Dockerfile.chromium
+      dockerfile: docker/Dockerfile.camoufox
+      args:
+        - INSTANCE_ID=a16b6f08
+    mem_limit: 2g
     restart: unless-stopped
     ports:
       - "127.0.0.1:3016:3000"
@@ -92,11 +110,16 @@ services:
       - mpt-gmail-06-config:/config
 
   browser-07:
+    # Reserved/inactive per AGENTS.md: do not deploy ports 3015-3017.
+    profiles: [inactive]
     container_name: SurveyCompleter-gmail-07
-    image: survey-orchestrator-chromium:latest
+    image: survey-orchestrator-camoufox-3017:latest
     build:
       context: .
-      dockerfile: docker/Dockerfile.chromium
+      dockerfile: docker/Dockerfile.camoufox
+      args:
+        - INSTANCE_ID=ea80804c
+    mem_limit: 2g
     restart: unless-stopped
     ports:
       - "127.0.0.1:3017:3000"
