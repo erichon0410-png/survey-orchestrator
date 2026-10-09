@@ -14,6 +14,6 @@ done
 
 # WebDriver HTTP on 4444. Headed mode is Firefox's default; the client sets
 # the persistent profile through moz:firefoxOptions at session creation.
-exec /command/s6-setuidgid 911 /usr/local/bin/geckodriver \
+exec /command/s6-setuidgid abc /usr/local/bin/geckodriver \
   --port 4444 \
   --binary /usr/local/bin/camoufox-browser
