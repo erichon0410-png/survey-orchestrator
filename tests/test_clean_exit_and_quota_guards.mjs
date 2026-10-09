@@ -229,6 +229,10 @@ console.log("\n[Test 6] stopFleet and getFleetStatus CLI helpers...");
   assert.strictEqual(typeof status.ts, "string");
   assert.strictEqual(Array.isArray(status.ports), true);
   assert.strictEqual(status.ports.length, 5);
+  for (const portStatus of status.ports) {
+    assert.strictEqual(typeof portStatus.bidiAlive, "boolean", `Port ${portStatus.port} must report BiDi connectivity`);
+    assert.strictEqual(Object.hasOwn(portStatus, "cdpAlive"), false, "Status must not report legacy CDP connectivity");
+  }
   assert.strictEqual(status.circuitBreaker.active, false);
 
   console.log("  ✓ stopFleet and getFleetStatus run cleanly and return structured data");

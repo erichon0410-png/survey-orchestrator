@@ -7,7 +7,7 @@
 // 3. Per-port breakdown:
 //    - Port & platform
 //    - Docker container health
-//    - CDP endpoint availability
+//    - BiDi session connectivity
 //    - Active driver / codex process PID
 //    - Status markers (target-reached, idle-today, restart-capped)
 //    - Last recorded event, timestamp, and balance
@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
+import { withBidiClient } from "./cdp_readonly.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -71,13 +72,15 @@ function isContainerRunning(containerName) {
   }
 }
 
-async function checkCdpOnline(port) {
+export async function checkBidiOnline(port, options = {}) {
+  const timeoutMs = options.timeoutMs ?? 1200;
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 1200);
-    const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: controller.signal });
-    clearTimeout(timeout);
-    return res.ok;
+    // Attach to an existing session only; status inspection must not launch a browser.
+    return await withBidiClient(port, { ...options, createSession: false, timeoutMs }, async bidi => {
+      const status = await bidi.bidi("session.status", {}, timeoutMs);
+      // ready=false is normal when a session already exists, not a connectivity failure.
+      return typeof status.result?.ready === "boolean";
+    });
   } catch {
     return false;
   }
@@ -152,7 +155,7 @@ export async function getFleetStatus() {
   const ports = [];
   for (const cfg of FLEET_CONFIG) {
     const containerRunning = isContainerRunning(cfg.container);
-    const cdpAlive = containerRunning ? await checkCdpOnline(cfg.port) : false;
+    const bidiAlive = containerRunning ? await checkBidiOnline(cfg.port) : false;
     const driverPid = getDriverPid(cfg.port, psLines);
     const targetReached = findFileMarker(cfg.port, "target_reached");
     const idleToday = findFileMarker(cfg.port, "idle_today", [INBOX]);
@@ -170,7 +173,7 @@ export async function getFleetStatus() {
       platform: cfg.platform,
       container: cfg.container,
       containerRunning,
-      cdpAlive,
+      bidiAlive,
       driverPid,
       state,
       targetReached: targetReached.found,
@@ -206,7 +209,7 @@ function printStatusTable(status) {
   }
   console.log("--------------------------------------------------------------------------------");
   console.log(
-    "Port  Platform        Container  CDP   PID      State           Balance   Last Event"
+    "Port  Platform        Container  BiDi  PID      State           Balance   Last Event"
   );
   console.log(
     "----  --------------  ---------  ----  -------  --------------  --------  ----------------"
@@ -216,13 +219,13 @@ function printStatusTable(status) {
     const portStr = String(p.port).padEnd(4);
     const platStr = p.platform.padEnd(14).slice(0, 14);
     const contStr = (p.containerRunning ? "UP" : "DOWN").padEnd(9);
-    const cdpStr = (p.cdpAlive ? "OK" : "--").padEnd(4);
+    const bidiStr = (p.bidiAlive ? "OK" : "--").padEnd(4);
     const pidStr = (p.driverPid ? String(p.driverPid) : "--").padEnd(7);
     const stateStr = p.state.padEnd(14);
     const balStr = (p.balance !== null ? `$${Number(p.balance).toFixed(2)}` : "--").padEnd(8);
     const evStr = (p.lastEvent || "--").slice(0, 16);
 
-    console.log(`${portStr}  ${platStr}  ${contStr}  ${cdpStr}  ${pidStr}  ${stateStr}  ${balStr}  ${evStr}`);
+    console.log(`${portStr}  ${platStr}  ${contStr}  ${bidiStr}  ${pidStr}  ${stateStr}  ${balStr}  ${evStr}`);
   }
   console.log("================================================================================");
 }
