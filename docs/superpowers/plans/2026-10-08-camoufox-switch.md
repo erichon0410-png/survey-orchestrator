@@ -633,7 +633,7 @@ node scripts/profile_migrate.mjs --port 3013   # one-time login migration
 node scripts/deploy_fleet.mjs --single 3013
 node scripts/fleet_status.mjs
 ```
-Expected: BiDi connected, login state present (no re-login prompt), at least one survey completed end-to-end.
+Expected: BiDi connected, login state present (no re-login prompt), and the agent can connect + read + click + type on a live survey page (Rungs 1–4 of the verification ladder). Full-survey completion is NOT required here — it is tracked separately and is blocked by model quality, not the browser.
 
 - [ ] **Step 5: Live E2E on port 3014 (Swagbucks)** — same sequence.
 
@@ -646,7 +646,7 @@ git add docker-compose.yml tests/test_compose_instance_ids.mjs
 git commit -m "feat(compose): Camoufox fleet, baked instance IDs, memory-safe single-agent default"
 ```
 
-**Merge gate:** Only after Steps 4–6 show a real completed survey on BOTH active ports with login state intact and lower memory than the Chromium baseline, is this branch ready to merge back to `main`. Do NOT merge on unit tests alone.
+**Merge gate:** Only after Steps 4–6 show login state intact on BOTH active ports, the agent passing Rungs 1–5 (connect + read + click + type + scroll) of the verification ladder, and lower memory than the Chromium baseline, is this branch ready to merge back to `main`. Do NOT merge on unit tests alone. Full-survey completion (Rung 6) is a separate, final goal tracked in parallel — it is blocked by model quality, not the browser, and does NOT block this merge. See `2026-10-08-camoufox-verification-ladder.md`.
 
 ---
 
