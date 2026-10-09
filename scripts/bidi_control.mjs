@@ -1,0 +1,229 @@
+import WebSocket from 'ws';
+
+/** Decode typed BiDi RemoteValue trees into plain JavaScript values. */
+export function decodeRemoteValue(remoteValue) {
+  if (remoteValue === null || remoteValue === undefined) return remoteValue;
+  if (typeof remoteValue !== 'object') return remoteValue;
+
+  switch (remoteValue.type) {
+    case 'string':
+    case 'boolean':
+      return remoteValue.value;
+    case 'number':
+      // BiDi serializes non-JSON numeric values as strings.
+      return typeof remoteValue.value === 'string' ? Number(remoteValue.value) : remoteValue.value;
+    case 'null':
+      return null;
+    case 'undefined':
+      return undefined;
+    case 'object': {
+      const object = {};
+      // W3C MappingRemoteValue is a list of [key, RemoteValue] pairs.
+      // Also accept the record-shaped objects used by the plan fixtures.
+      const entries = Array.isArray(remoteValue.value)
+        ? remoteValue.value : Object.entries(remoteValue.value ?? {});
+      for (const [key, value] of entries) {
+        Object.defineProperty(object, decodeRemoteValue(key), {
+          value: decodeRemoteValue(value), enumerable: true, writable: true, configurable: true,
+        });
+      }
+      return object;
+    }
+    case 'array':
+      return (remoteValue.value ?? []).map(decodeRemoteValue);
+    case 'date':
+      return new Date(remoteValue.value);
+    case 'regexp':
+      return new RegExp(remoteValue.value.pattern, remoteValue.value.flags);
+    default:
+      return remoteValue.value ?? remoteValue;
+  }
+}
+
+function decodeScriptResult(result) {
+  // The proven spike returns result: {type:'success', realm, result: RemoteValue}.
+  if (result?.type === 'exception') {
+    throw new Error(result.exceptionDetails?.text ?? 'BiDi script exception');
+  }
+  return decodeRemoteValue(result?.type === 'success' ? result.result : result);
+}
+
+export class BidiClient {
+  constructor({ wsUrl, _transport } = {}) {
+    this.wsUrl = wsUrl;
+    this._transport = _transport ?? null;
+    this._id = 1;
+    this._pending = new Map();
+    this._ws = null;
+    this._connected = false;
+    this._connecting = null;
+    this._connection = null;
+    if (this._transport) this._attachTransport(this._transport);
+  }
+
+  _attachTransport(ws) {
+    this._ws = ws;
+    ws.on('message', data => {
+      let message;
+      try { message = JSON.parse(data.toString()); } catch { return; }
+      if (!message || typeof message !== 'object') return;
+      const pending = this._pending.get(message.id);
+      if (!pending) return;
+      this._pending.delete(message.id);
+      clearTimeout(pending.timer);
+      if (message.type === 'error' || message.error) {
+        pending.reject(new Error(JSON.stringify(message)));
+      } else {
+        pending.resolve(message);
+      }
+    });
+    ws.on('open', () => {
+      this._connected = true;
+      this._settleConnection();
+    });
+    ws.on('close', (code, reason) => {
+      this._disconnect(new Error(`WebSocket closed ${code ?? ''}: ${reason ?? ''}`));
+    });
+    ws.on('error', error => this._disconnect(error));
+  }
+
+  _settleConnection(error) {
+    const connection = this._connection;
+    this._connection = null;
+    this._connecting = null;
+    if (!connection) return;
+    if (error) connection.reject(error);
+    else connection.resolve(this);
+  }
+
+  _disconnect(error) {
+    this._connected = false;
+    this._settleConnection(error);
+    for (const pending of this._pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this._pending.clear();
+  }
+
+  connect() {
+    if (this._connected) return Promise.resolve(this);
+    if (this._connecting) return this._connecting;
+    const connected = new Promise((resolve, reject) => {
+      this._connection = { resolve, reject };
+    });
+    this._connecting = connected;
+    try {
+      if (!this._ws) {
+        this._attachTransport(new WebSocket(this.wsUrl, { handshakeTimeout: 15_000 }));
+      }
+      // A supplied send/on/close-only transport is already open. Real WebSockets
+      // expose readyState, so their open event is awaited before sending.
+      if (this._ws.readyState === WebSocket.OPEN ||
+          (this._transport && this._ws.readyState === undefined)) {
+        this._connected = true;
+        this._settleConnection();
+      } else if (this._ws.readyState >= WebSocket.CLOSING) {
+        this._disconnect(new Error('WebSocket closed before connect'));
+      }
+    } catch (error) {
+      this._disconnect(error);
+    }
+    return connected;
+  }
+
+  bidi(method, params = {}, timeoutMs = 30_000) {
+    if (!this._connected) throw new Error('Not connected');
+    const id = this._id++;
+    return new Promise((resolve, reject) => {
+      const fail = error => {
+        const pending = this._pending.get(id);
+        if (!pending) return;
+        this._pending.delete(id);
+        clearTimeout(pending.timer);
+        pending.reject(error);
+      };
+      const timer = setTimeout(() => {
+        fail(new Error(`BiDi timeout: ${method} (${timeoutMs}ms)`));
+      }, timeoutMs);
+      this._pending.set(id, { resolve, reject, timer });
+      try {
+        // ws can report send failures either synchronously or via its callback.
+        this._ws.send(JSON.stringify({ id, method, params }), error => {
+          if (error) fail(error);
+        });
+      } catch (error) {
+        fail(error);
+      }
+    });
+  }
+
+  async targets() {
+    const response = await this.bidi('browsingContext.getTree', {});
+    return response.result.contexts;
+  }
+
+  navigate(url, context) {
+    return this.bidi('browsingContext.navigate', { url, context });
+  }
+
+  async evaluate(expression, context, awaitPromise = true) {
+    const response = await this.bidi('script.evaluate', {
+      expression, target: { context }, awaitPromise,
+    });
+    return decodeScriptResult(response.result);
+  }
+
+  async callFunction(fn, args, context, awaitPromise = true) {
+    const response = await this.bidi('script.callFunction', {
+      function: fn, arguments: args, target: { context }, awaitPromise,
+    });
+    return decodeScriptResult(response.result);
+  }
+
+  click(x, y, context) {
+    return this.bidi('input.performActions', {
+      context,
+      actions: [{
+        id: 'p', type: 'pointer',
+        actions: [
+          { type: 'pointerMove', x, y },
+          { type: 'pointerDown', button: 0 },
+          { type: 'pointerUp', button: 0 },
+        ],
+      }],
+    });
+  }
+
+  pointerMove(x, y, context) {
+    return this.bidi('input.performActions', {
+      context,
+      actions: [{ id: 'p', type: 'pointer', actions: [{ type: 'pointerMove', x, y }] }],
+    });
+  }
+
+  type(text, context) {
+    const keyActions = [];
+    for (const character of [...text]) {
+      keyActions.push({ type: 'keyDown', value: character });
+      keyActions.push({ type: 'keyUp', value: character });
+    }
+    return this.bidi('input.performActions', {
+      context, actions: [{ id: 'k', type: 'key', actions: keyActions }],
+    });
+  }
+
+  async screenshot(context) {
+    const response = await this.bidi('browsingContext.captureScreenshot', { context });
+    return response.result.data;
+  }
+
+  setCookie(cookies) {
+    return this.bidi('storage.setCookie', { cookies });
+  }
+
+  async close() {
+    this._disconnect(new Error('Client closed'));
+    this._ws?.close();
+  }
+}
