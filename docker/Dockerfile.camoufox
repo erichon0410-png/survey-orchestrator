@@ -1,0 +1,47 @@
+# Production Camoufox control plane; retain LinuxServer/Selkies streaming.
+FROM lscr.io/linuxserver/chromium:latest
+
+# Use Camoufox's Firefox binary, not the Python browser-launch wrapper.
+RUN apt-get update -y && apt-get install -y python3-pip libgtk-3-0 libasound2 libx11-xcb1 libnss3 xvfb wget
+RUN pip3 install --break-system-packages "camoufox[geoip]==0.5.8"
+
+# The proven spike fetches a versioned bundle; resolve active_version at build time.
+# Keep the bundle's adjacent libraries/resources with the copied stable binary.
+RUN camoufox fetch && \
+    BASE=$(python3 -c "import platformdirs; print(platformdirs.user_cache_dir('camoufox'))") && \
+    ACTIVE=$(python3 -c "import json; print(json.load(open('$BASE/config.json'))['active_version'])") && \
+    RESOLVED_BIN="$BASE/${ACTIVE}/camoufox-bin" && \
+    test -x "$RESOLVED_BIN" && \
+    cp -a "$(dirname "$RESOLVED_BIN")/." /usr/local/bin/ && \
+    mv /usr/local/bin/camoufox-bin /usr/local/bin/camoufox-browser && \
+    printf '%s\n' '/usr/local/bin/camoufox-browser' > /etc/camoufox-bin-path
+
+# geckodriver 0.37.1 linux64 is the release/asset proven by the spike.
+ARG GECKODRIVER_VERSION=0.37.1
+ARG GECKODRIVER_ARCH=linux64
+RUN wget -q "https://github.com/mozilla/geckodriver/releases/download/v${GECKODRIVER_VERSION}/geckodriver-v${GECKODRIVER_VERSION}-${GECKODRIVER_ARCH}.tar.gz" -O /tmp/gd.tar.gz && \
+    tar xzf /tmp/gd.tar.gz -C /usr/local/bin/ && \
+    chmod +x /usr/local/bin/geckodriver && \
+    rm /tmp/gd.tar.gz
+
+# In-container Node tooling, without installing a second Chromium/Playwright.
+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && apt-get install -y nodejs
+
+# /cdp/ carries BiDi WS; /wd/ exposes WebDriver HTTP session management.
+RUN sed -i '/location SUBFOLDER {/i \  location /cdp/ {\n    proxy_pass http://127.0.0.1:9222/;\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n    proxy_set_header Host $host;\n    proxy_read_timeout 3600s;\n    proxy_send_timeout 3600s;\n  }\n  location /wd/ {\n    proxy_pass http://127.0.0.1:4444/wd/;\n    proxy_http_version 1.1;\n    proxy_set_header Host $host;\n    proxy_read_timeout 3600s;\n  }' /defaults/default.conf
+
+# Register a complete s6 longrun service, including the source type file.
+COPY docker/s6-rc.d/svc-camoufox /etc/s6-overlay/s6-rc.d/svc-camoufox
+RUN chmod 755 /etc/s6-overlay/s6-rc.d/svc-camoufox/run && \
+    touch /etc/s6-overlay/s6-rc.d/user/contents.d/svc-camoufox
+
+# Suppress Chromium unconditionally: svc-chromium is a directory, not a file.
+RUN rm -f /etc/s6-overlay/s6-rc.d/user/contents.d/svc-chromium
+
+# Per-service build args are baked into distinct image tags.
+ARG INSTANCE_ID
+ENV BROWSER_INSTANCE_ID=${INSTANCE_ID:-unknown}
+
+# /config is persisted by the production volume.
+ENV FIREFOX_PROFILE=/config/.config/camoufox-profile
+RUN mkdir -p /config/.config/camoufox-profile

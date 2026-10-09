@@ -1,0 +1,21 @@
+#!/usr/bin/with-contenv bash
+# Supervise geckodriver fronting headed Camoufox on the Selkies display.
+set -e
+export HOME=/config
+TARGET_URL="${DEFAULT_URL:-https://app.surveyjunkie.com/}"
+
+echo "[svc-camoufox] Starting geckodriver + Camoufox (HTTP 4444, BiDi WS 9222)..."
+
+# Wait for display socket readiness before launching the headed browser.
+for i in $(seq 1 30); do
+  if [ -S /tmp/.X11-unix/X0 ] || [ -S /tmp/.X99 ]; then break; fi
+  sleep 1
+done
+
+# WebDriver HTTP on 4444; persistent Firefox profile, no headless browser.
+exec /usr/local/bin/geckodriver \
+  --port 4444 \
+  --websocket-port 9222 \
+  --binary /usr/local/bin/camoufox-browser \
+  --profile "${FIREFOX_PROFILE}" \
+  --headless false
