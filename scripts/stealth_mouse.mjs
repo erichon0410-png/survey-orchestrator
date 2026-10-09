@@ -104,12 +104,15 @@ export function generateBezierTrajectory(p0, p1, options = {}) {
 }
 
 /**
- * Returns a standalone JavaScript snippet that injects the #codex-virtual-cursor overlay.
+ * Returns a callable preload function for the cursor overlay and navigator overrides.
+ * CDP callers must invoke it; BiDi invokes it on each new document.
  */
 export function getVirtualCursorScript() {
-  return `(() => {
+  return `() => {
     if (window.__codex_cursor_installed) return;
     window.__codex_cursor_installed = true;
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
 
     function initCursor() {
       if (!document.body) {
@@ -169,21 +172,43 @@ export function getVirtualCursorScript() {
     } else {
       initCursor();
     }
-  })();`;
+  }`;
 }
 
 export let currentCursorPos = { x: 100, y: 100 };
 
 /**
+ * Dispatch the extension's smoothstep trajectory through BiDi, then click once.
+ * Cursor state is committed only after every move and the final click succeed.
+ */
+export async function stealthBezierDispatchBidi(bidi, context, targetCoords) {
+  const p0 = currentCursorPos;
+  const dx = targetCoords.x - p0.x;
+  const dy = targetCoords.y - p0.y;
+  const dist = Math.hypot(dx, dy);
+  const steps = Math.max(8, Math.min(14, Math.round(dist / 45)));
+
+  for (let i = 1; i <= steps; i++) {
+    const s = i / steps;
+    const t = s * s * (3 - 2 * s);
+    const jx = Math.random() - 0.5;
+    const jy = Math.random() - 0.5;
+    const x = Math.round(p0.x + dx * t + jx);
+    const y = Math.round(p0.y + dy * t + jy);
+    await bidi.pointerMove(x, y, context);
+    await new Promise(r => setTimeout(r, 6 + Math.floor(Math.random() * 4)));
+  }
+
+  await bidi.click(targetCoords.x, targetCoords.y, context);
+  currentCursorPos = { x: targetCoords.x, y: targetCoords.y };
+}
+
+/**
  * Injects the #codex-virtual-cursor overlay and webdriver overrides into the page.
  */
 export async function injectVirtualCursor(send) {
-  const script = getVirtualCursorScript();
-  const stealthOverride = `
-    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-    Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
-  `;
-  const fullScript = `${stealthOverride}\n${script}`;
+  // CDP evaluates source directly, unlike BiDi's callable preload function.
+  const fullScript = `(${getVirtualCursorScript()})()`;
 
   try {
     await send("Page.addScriptToEvaluateOnNewDocument", { source: fullScript });
