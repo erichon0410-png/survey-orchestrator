@@ -1,5 +1,7 @@
 // scripts/platform_lock.mjs — hard per-port reward-portal lock.
 // Port 3013 may only sit on surveyjunkie.com (or an external survey partner), never swagbucks.com, etc.
+import { withBidiClient, closeBidiTab, isPageContext } from "./cdp_readonly.mjs";
+
 export const PORT_ALLOWED_HOST = {
   3013: "surveyjunkie.com",
   3014: "swagbucks.com",
@@ -41,32 +43,26 @@ export function isWrongPortal(port, url) {
  * @returns {{recovered:boolean, hosts:string[]}}
  */
 export async function enforcePlatformLock(port, options = {}) {
-  const host = options.host || "127.0.0.1";
   const allowed = PORT_ALLOWED_HOST[port];
   if (!allowed) return { recovered: false, hosts: [] };
   const logFn = options.log || ((m) => console.log(m));
-  const hosts = [];
-  try {
-    const res = await fetch(`http://${host}:${port}/cdp/json`, { signal: AbortSignal.timeout(3000) });
-    if (!res.ok) return { recovered: false, hosts };
-    const pages = (await res.json()).filter((t) => t && (t.type === "page" || !t.type) && /^https?:/i.test(t.url || ""));
-    const wrong = pages.filter((t) => isWrongPortal(port, t.url));
+  return withBidiClient(port, options, async bidi => {
+    const hosts = [];
+    const pages = (await bidi.targets()).filter(t => isPageContext(t) && /^https?:/i.test(t.url || ""));
+    const wrong = pages.filter(t => isWrongPortal(port, t.url));
     let remaining = pages.length;
-    for (const t of wrong) {
-      const h = new URL(t.url).hostname.toLowerCase();
+    for (const target of wrong) {
+      const host = new URL(target.url).hostname.toLowerCase();
       if (remaining > 1) {
-        await fetch(`http://${host}:${port}/cdp/json/close/${t.id}`, { signal: AbortSignal.timeout(2000) }).catch(() => {});
+        await closeBidiTab(bidi, target.context);
         remaining--;
       } else {
-        const navigate = options.navigate || (async (target, url) => {
-          const { withCDPSession } = await import("./system1_runner.mjs");
-          await withCDPSession(port, { host, target }, (send) => send("Page.navigate", { url }));
-        });
-        await navigate(t, HOST_DASHBOARD_URL[allowed]);
+        const navigate = options.navigate || ((t, url) => bidi.navigate(url, t.context));
+        await navigate(target, HOST_DASHBOARD_URL[allowed]);
       }
-      hosts.push(h);
-      logFn(`platform-lock: wrong portal ${h} on port ${port} -> recovered`);
+      hosts.push(host);
+      logFn(`platform-lock: wrong portal ${host} on port ${port} -> recovered`);
     }
-  } catch {}
-  return { recovered: hosts.length > 0, hosts };
+    return { recovered: hosts.length > 0, hosts };
+  });
 }

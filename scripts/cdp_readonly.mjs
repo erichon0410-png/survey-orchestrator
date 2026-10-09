@@ -1,10 +1,10 @@
-// cdp_readonly.mjs — READ-ONLY CDP "manual look" at one live survey container.
+// cdp_readonly.mjs — READ-ONLY BiDi "manual look" (legacy filename retained for callers).
 //
 // The survey-fleet-supervisor calls this per port to LOOK at what is actually on the
 // container's screen right now, instead of trusting stored state. It is strictly read-only:
-//   - Page.captureScreenshot  (PNG of the selected page)
-//   - Runtime.evaluate         (reads document.title / location.href / body.innerText)
-// No Input.* events, no navigation, no bringToFront — nothing that mutates the container.
+//   - bidi.screenshot(context)  (PNG of the selected page)
+//   - bidi.evaluate(expression, context)  (reads title / location / body text)
+// No input actions, navigation, activation, or session creation.
 //
 // Output (stdout): a single JSON object
 //   { ok:true,  port, url, title, screenshot_b64, text, error:null }
@@ -14,15 +14,103 @@
 // CLI: node scripts/cdp_readonly.mjs <port> [--host 127.0.0.1] [--preferred-hosts a.com,b.com] [--max-text 6000]
 
 import { writeSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { BidiClient } from "./bidi_control.mjs";
 
-let WebSocket;
-try {
-  WebSocket = (await import("ws")).default;
-} catch {
-  // Fallback to the DSH web profile's ws module, resolved from $HOME (portable).
-  WebSocket = (await import(path.join(os.homedir(), ".dsh", "profiles", "web", "node_modules", "ws", "index.js"))).default;
+/** Connect to the bound browser. Only the owning driver may create a WebDriver session. */
+export async function connectBidi(port, options = {}) {
+  const host = options.host || "127.0.0.1";
+  const fetchFn = options.fetchFn || fetch;
+  const timeoutMs = options.timeoutMs || 30_000;
+  let wsUrl = options.wsUrl || process.env[`BIDI_WS_URL_${port}`] || process.env.BIDI_WS_URL;
+  let ownedSessionId = null;
+  let releasePromise;
+  let bidi;
+  const releaseSession = () => {
+    if (!ownedSessionId) return Promise.resolve();
+    return releasePromise ||= (async () => {
+      const res = await fetchFn(`http://${host}:${port}/wd/session/${encodeURIComponent(ownedSessionId)}`, {
+        method: "DELETE", signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) throw new Error(`BiDi session deletion HTTP ${res.status}`);
+    })();
+  };
+  try {
+    if (!wsUrl) {
+      if (!options.createSession) throw new Error(`BiDi session unavailable for port ${port}; provide BIDI_WS_URL_${port} or a driver-owned bidi client`);
+      const res = await fetchFn(`http://${host}:${port}/wd/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ capabilities: { alwaysMatch: { browserName: "firefox", webSocketUrl: true } } }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const session = await res.json();
+      if (!res.ok) throw new Error(`BiDi session HTTP ${res.status}: ${JSON.stringify(session)}`);
+      ownedSessionId = session.value?.sessionId;
+      if (typeof ownedSessionId !== "string" || !ownedSessionId) throw new Error("BiDi session missing sessionId");
+      wsUrl = session.value?.capabilities?.webSocketUrl;
+      if (!wsUrl) throw new Error(`BiDi session missing webSocketUrl: ${JSON.stringify(session)}`);
+    }
+    // geckodriver returns its container-local address; retain the session path, not its host/port.
+    const returned = new URL(wsUrl);
+    if (!/^wss?:$/.test(returned.protocol)) throw new Error("BiDi WebSocket URL must use ws or wss");
+    const socketPath = returned.pathname.replace(/^\/cdp(?=\/)/, "");
+    wsUrl = `${returned.protocol}//${host}:${port}/cdp${socketPath}${returned.search}`;
+    bidi = (options.clientFactory || (config => new BidiClient(config)))({ wsUrl });
+    const closeTransport = bidi.close.bind(bidi);
+    let closePromise;
+    bidi.close = () => closePromise ||= (async () => {
+      try { await closeTransport(); }
+      finally { await releaseSession(); }
+    })();
+    await bidi.connect();
+    return bidi;
+  } catch (error) {
+    try { if (bidi) await bidi.close(); else await releaseSession(); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], `${error.message}; cleanup failed: ${cleanupError.message}`); }
+    throw error;
+  }
+}
+
+/** Borrow the driver's connection or close a temporary read/control connection in all paths. */
+export async function withBidiClient(port, options, run) {
+  const bidi = options.bidi || await connectBidi(port, options);
+  try { return await run(bidi); }
+  finally { if (!options.bidi) await bidi.close(); }
+}
+
+export function isPageContext(target) {
+  return !!target && (target.type === "page" || (!target.type && target.context != null && target.parent == null));
+}
+
+/** Titles are not present in getTree, but driver liveness/selection still requires them. */
+export async function bidiPageTargets(bidi) {
+  const targets = (await bidi.targets()).filter(isPageContext);
+  return Promise.all(targets.map(async target => ({
+    ...target, type: "page", id: target.context,
+    title: target.title ?? await bidi.evaluate("document.title", target.context).catch(() => ""),
+  })));
+}
+
+// Temporary adapter for the unchanged System 1/stealth APIs (Tasks 4/5).
+// It never creates a CDP socket: ALL commands are dispatched through the owning BidiClient.
+export function createBidiSend(bidi, context) {
+  return async (method, params = {}) => {
+    if (method === "Runtime.evaluate") return { result: { value: await bidi.evaluate(params.expression, context, params.awaitPromise ?? true) } };
+    if (method === "Page.navigate") return bidi.navigate(params.url, context);
+    if (method === "Page.bringToFront") return bidi.bidi("browsingContext.activate", { context });
+    if (method === "Input.insertText") return bidi.type(params.text, context);
+    if (method === "Input.dispatchMouseEvent") {
+      if (params.type === "mouseMoved") return bidi.pointerMove(params.x, params.y, context);
+      // The legacy helper emits press/release separately; BiDi click emits exactly one complete click.
+      if (params.type === "mousePressed") return {};
+      if (params.type === "mouseReleased") return bidi.click(params.x, params.y, context);
+    }
+    throw new Error(`Unsupported legacy runner command: ${method} ${params.type || ""}`);
+  };
+}
+
+export function closeBidiTab(bidi, context) {
+  return bidi.bidi("browsingContext.close", { context });
 }
 
 // A target counts as a "real page" only if it is type==="page" with an http(s) url.
@@ -58,7 +146,7 @@ function urlScore(u) {
 export function selectPageTarget(targets, opts = {}) {
   if (!Array.isArray(targets) || targets.length === 0) return null;
   const preferredHosts = Array.isArray(opts.preferredHosts) ? opts.preferredHosts : [];
-  const pages = targets.filter((t) => t && t.type === "page" && isRealHttpUrl(t.url));
+  const pages = targets.filter((t) => isPageContext(t) && isRealHttpUrl(t.url));
   if (pages.length === 0) return null;
   const best = (arr) => [...arr].sort((a, b) => urlScore(a.url) - urlScore(b.url))[0];
   for (const ph of preferredHosts) {
@@ -76,13 +164,16 @@ export function selectPageTarget(targets, opts = {}) {
   return best(pages);
 }
 
-// Read-only CDP round trip against one container. Never throws — always returns an object.
+// Read-only BiDi round trip against one container. Never throws — always returns an object.
 export async function readContainer({
   port,
   host = "127.0.0.1",
   preferredHosts = [],
   maxText = 6000,
   timeoutMs = 5000,
+  bidi,
+  wsUrl,
+  clientFactory,
 } = {}) {
   const fail = (error) => ({
     ok: false,
@@ -94,98 +185,25 @@ export async function readContainer({
     error: String(error),
   });
 
-  let list;
   try {
-    const ac = new AbortController();
-    const to = setTimeout(() => ac.abort(), timeoutMs);
-    const res = await fetch(`http://${host}:${port}/cdp/json`, { signal: ac.signal });
-    clearTimeout(to);
-    if (!res.ok) return fail(`CDP /json HTTP ${res.status}`);
-    list = await res.json();
-  } catch (e) {
-    return fail(`CDP /json unreachable: ${e.message || e}`);
-  }
+    // Read-only callers NEVER bootstrap a session (that could launch a browser).
+    return await withBidiClient(port, { host, timeoutMs, bidi, wsUrl, clientFactory }, async client => {
+      const target = selectPageTarget(await client.targets(), { preferredHosts });
+      if (!target) return fail("no real http(s) page target found");
+      let screenshot_b64 = "";
+      try { screenshot_b64 = await client.screenshot(target.context); } catch {}
 
-  const target = selectPageTarget(list, { preferredHosts });
-  if (!target) return fail("no real http(s) page target found");
-
-  let ws;
-  try {
-    // Same host-remap the proven probe scripts use: reach the in-container CDP through the
-    // docker-mapped host port under the /cdp path prefix.
-    const wsUrl = String(target.webSocketDebuggerUrl).replace(
-      /ws:\/\/[^/]+/,
-      `ws://${host}:${port}/cdp`
-    );
-    ws = new WebSocket(wsUrl);
-    await new Promise((resolve, reject) => {
-      ws.once("open", resolve);
-      ws.once("error", (e) => reject(new Error(`ws connect: ${e && e.message ? e.message : "connect error"}`)));
+      const maxN = Math.max(200, Number(maxText) || 6000);
+      const expr = `(function(){try{var t=(document.body&&document.body.innerText)||"";return {title:document.title||"",url:location.href||"",text:t.slice(0,${maxN})};}catch(e){return {title:(document.title||""),url:(location.href||""),text:"",error:String(e)};}})()`;
+      let page = {};
+      try { page = await client.evaluate(expr, target.context); } catch {}
+      return {
+        ok: true, port, url: page?.url || target.url, title: page?.title || "",
+        screenshot_b64, text: String(page?.text || ""), error: null,
+      };
     });
-
-    let seq = 0;
-    const send = (method, params = {}) =>
-      new Promise((resolve, reject) => {
-        const id = ++seq;
-        const to = setTimeout(() => {
-          ws.off("message", h);
-          reject(new Error(`CDP timeout: ${method}`));
-        }, timeoutMs);
-        const h = (data) => {
-          let msg;
-          try {
-            msg = JSON.parse(data.toString());
-          } catch {
-            return;
-          }
-          if (msg.id === id) {
-            clearTimeout(to);
-            ws.off("message", h);
-            resolve(msg.result ?? {});
-          }
-        };
-        ws.on("message", h);
-        ws.send(JSON.stringify({ id, method, params }));
-      });
-
-    let screenshot_b64 = "";
-    try {
-      try { await send("Page.enable"); } catch {}
-      const shot = await send("Page.captureScreenshot", { format: "png" });
-      screenshot_b64 = (shot && shot.data) || "";
-    } catch (e) {
-      // Screenshot failed — non-fatal, continue with text extraction only.
-    }
-
-    const maxN = Math.max(200, Number(maxText) || 6000);
-    const expr = `(function(){try{var t=(document.body&&document.body.innerText)||"";return JSON.stringify({title:document.title||"",url:location.href||"",text:t.slice(0,${maxN})});}catch(e){return JSON.stringify({title:(document.title||""),url:(location.href||""),text:"",error:String(e)});}})()`;
-    let text = "";
-    try {
-      const ev = await send("Runtime.evaluate", { expression: expr, returnByValue: true });
-      const val = ev && ev.result ? ev.result.value : undefined;
-      if (typeof val === "string") {
-        const parsed = JSON.parse(val);
-        text = String(parsed.text || "");
-      }
-    } catch {
-      // non-fatal: screenshot still captured; leave text empty
-    }
-
-    ws.close();
-    return {
-      ok: true,
-      port,
-      url: target.url,
-      title: "",
-      screenshot_b64,
-      text,
-      error: null,
-    };
-  } catch (e) {
-    try {
-      if (ws) ws.close();
-    } catch {}
-    return fail(`CDP read failed: ${e.message || e}`);
+  } catch (error) {
+    return fail(`BiDi read failed: ${error.message || error}`);
   }
 }
 

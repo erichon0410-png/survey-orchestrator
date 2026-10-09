@@ -23,17 +23,16 @@ assert.equal(isWrongPortal(9999, "https://www.swagbucks.com/"), false);
 
 // 2. enforcement: closes wrong tab when others exist; navigates when it is the only tab
 {
-  const realFetch = globalThis.fetch;
-  const calls = [];
+  const { fakeBidi } = await import("./bidi_transport_fixture.mjs");
+  let calls = [];
+  const fixtures = [];
   const run = async (targets) => {
-    calls.length = 0;
-    globalThis.fetch = async (url) => {
-      calls.push(String(url));
-      return { ok: true, json: async () => targets };
-    };
+    const fixture = await fakeBidi({ targets: targets.map(t => ({ context: t.id, parent: null, url: t.url, children: [] })) });
+    fixtures.push(fixture);
     const logs = [];
-    const nav = [];
-    const r = await enforcePlatformLock(3013, { log: (m) => logs.push(m), navigate: async (t, u) => nav.push([t.id, u]) });
+    const r = await enforcePlatformLock(3013, { bidi: fixture.bidi, log: m => logs.push(m) });
+    calls = fixture.requests;
+    const nav = calls.filter(c => c.method === "browsingContext.navigate").map(c => [c.params.context, c.params.url]);
     return { r, logs, nav };
   };
   try {
@@ -42,7 +41,7 @@ assert.equal(isWrongPortal(9999, "https://www.swagbucks.com/"), false);
       { id: "b", type: "page", url: "https://app.surveyjunkie.com/" },
     ]);
     assert.equal(o.r.recovered, true);
-    assert.ok(calls.some((c) => c.endsWith("/cdp/json/close/a")));
+    assert.ok(calls.some(c => c.method === "browsingContext.close" && c.params.context === "a"));
     assert.equal(o.nav.length, 0);
     assert.equal(o.logs[0], "platform-lock: wrong portal www.swagbucks.com on port 3013 -> recovered");
 
@@ -56,7 +55,7 @@ assert.equal(isWrongPortal(9999, "https://www.swagbucks.com/"), false);
     assert.equal(o.r.recovered, false);
     assert.equal(calls.length, 1);
   } finally {
-    globalThis.fetch = realFetch;
+    await Promise.all(fixtures.map(f => f.bidi.close()));
   }
 }
 

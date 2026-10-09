@@ -102,33 +102,30 @@ export function findDashboardAction(controls = []) {
   return null;
 }
 
-import { withCDPSession } from "./system1_runner.mjs";
+import { withBidiClient, closeBidiTab, isPageContext, createBidiSend } from "./cdp_readonly.mjs";
 
 export async function autoLaunchDashboardSurvey(port, options = {}) {
   const host = options.host || "127.0.0.1";
   try {
-    const lock = await enforcePlatformLock(port, { host });
-    if (lock.recovered) return { launched: false, reason: "platform_lock_recovered" };
-    const res = await fetch(`http://${host}:${port}/cdp/json`, { signal: AbortSignal.timeout(3000) });
-    if (!res.ok) return { launched: false, reason: "cdp_fetch_failed" };
-    const targets = await res.json();
-    const dashboardTargets = targets.filter((t) => t && (t.type === "page" || !t.type) && isDashboardPage(t) && !isWrongPortal(port, t.url));
-    if (dashboardTargets.length === 0) return { launched: false, reason: "not_on_dashboard" };
+    return await withBidiClient(port, { ...options, host }, async bidi => {
+      const lock = await enforcePlatformLock(port, { ...options, host, bidi });
+      if (lock.recovered) return { launched: false, reason: "platform_lock_recovered" };
+      const dashboardTargets = (await bidi.targets()).filter(t => isPageContext(t) && isDashboardPage(t) && !isWrongPortal(port, t.url));
+      if (dashboardTargets.length === 0) return { launched: false, reason: "not_on_dashboard" };
 
-    // Prefer dashboard target that has active survey modal query params or the newest tab
-    const modalTab = dashboardTargets.find((t) => t.url && (t.url.includes("m=") || t.url.includes("s=")));
-    const dashboardTarget = modalTab || dashboardTargets[dashboardTargets.length - 1];
+      // Prefer dashboard target that has active survey modal query params or the newest tab
+      const modalTargets = dashboardTargets.filter((t) => /[?&](m|survey|sid)=/i.test(t.url || ""));
+      const dashboardTarget = modalTargets[modalTargets.length - 1] || dashboardTargets[dashboardTargets.length - 1];
 
-    // Prune stale duplicate dashboard tabs
-    for (const dt of dashboardTargets) {
-      if (dt.id !== dashboardTarget.id) {
-        fetch(`http://${host}:${port}/cdp/json/close/${dt.id}`).catch(() => {});
+      // Prune stale duplicate dashboard tabs
+      for (const dt of dashboardTargets) {
+        if (dt.context !== dashboardTarget.context) {
+          try { await closeBidiTab(bidi, dt.context); }
+          catch (error) { if (!/no such context/i.test(String(error?.message || error))) throw error; }
+        }
       }
-    }
 
-    return await withCDPSession(port, { target: dashboardTarget, host }, async (send) => {
-      const evalRes = await send("Runtime.evaluate", {
-        expression: `(() => {
+      const controls = await bidi.evaluate(`(() => {
           function isVis(el) {
             if (!el) return false;
             const r = el.getBoundingClientRect();
@@ -147,18 +144,14 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
               id: el.id
             };
           });
-        })()`,
-        returnByValue: true,
-      });
-
-      const controls = evalRes?.result?.value || [];
+        })()`, dashboardTarget.context);
       const action = findDashboardAction(controls);
       if (!action) {
         return { launched: false, reason: "no_dashboard_action_found" };
       }
 
       const clickFn = options.stealthClick || stealthClick;
-      await clickFn(send, action.target, { isIframe: false });
+      await clickFn(createBidiSend(bidi, dashboardTarget.context), action.target, { isIframe: false });
 
       return {
         launched: true,

@@ -49,9 +49,81 @@ import { fileURLToPath } from "node:url";
 import { createEventPublisher } from "./observability_hub.mjs";
 import { normalizeCodexLine } from "./fleet_events.mjs";
 import { tryExecuteFastPath } from "./system1_runner.mjs";
-import { withCDPSession } from "./system1_runner.mjs";
+import { connectBidi, withBidiClient, bidiPageTargets, closeBidiTab, isPageContext, createBidiSend } from "./cdp_readonly.mjs";
+import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
+
+let driverBidi = null;
+let agentBidiInterface = null;
+function bidiOptions(options = {}) {
+  return { ...options, bidi: options.bidi || driverBidi };
+}
+
+// Only a local, authenticated function-call bridge is shared with the agent.
+// Its browser connection and session remain exclusively owned by this process.
+export async function createAgentBidiInterface({ port, bidi, token = randomBytes(32).toString("hex") }) {
+  const optionalAwait = value => value === undefined || typeof value === "boolean";
+  const coordinates = args => Number.isFinite(args[0]) && Number.isFinite(args[1]);
+  const methods = {
+    targets: { min: 0, max: 0, context: null, valid: () => true },
+    navigate: { min: 2, max: 2, context: 1, valid: args => {
+      if (typeof args[0] !== "string") return false;
+      try { return ["http:", "https:"].includes(new URL(args[0]).protocol) || args[0] === "about:blank"; } catch { return false; }
+    } },
+    evaluate: { min: 2, max: 3, context: 1, valid: args => typeof args[0] === "string" && optionalAwait(args[2]) },
+    callFunction: { min: 3, max: 4, context: 2, valid: args => typeof args[0] === "string" && Array.isArray(args[1]) && optionalAwait(args[3]) },
+    click: { min: 3, max: 3, context: 2, valid: coordinates },
+    pointerMove: { min: 3, max: 3, context: 2, valid: coordinates },
+    type: { min: 2, max: 2, context: 1, valid: args => typeof args[0] === "string" },
+    screenshot: { min: 1, max: 1, context: 0, valid: () => true },
+    closeTab: { min: 1, max: 1, context: 0, valid: () => true },
+  };
+  const server = createServer(async (req, res) => {
+    const reply = (status, data) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(data)); };
+    if (req.method !== "POST" || req.url !== "/bidi") return reply(404, { error: "Unknown BiDi interface route" });
+    if (req.headers.authorization !== `Bearer ${token}`) return reply(401, { error: "Unauthorized BiDi interface" });
+    try {
+      let body = "";
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > 1024 * 1024) throw new Error("BiDi request too large");
+      }
+      const { method: qualified, args = [] } = JSON.parse(body);
+      if (typeof qualified !== "string" || !qualified.startsWith("bidi.") || !Array.isArray(args)) throw new Error("Invalid BiDi function call");
+      const method = qualified.slice(5);
+      if (!Object.hasOwn(methods, method)) throw new Error(`Unsupported BiDi agent method: ${method}`);
+      const spec = methods[method];
+      if (args.length < spec.min || args.length > spec.max || !spec.valid(args)) throw new Error(`Invalid arguments for bidi.${method}`);
+      const targets = await bidi.targets();
+      const contexts = new Set();
+      const collect = nodes => { for (const node of nodes) { contexts.add(node.context); collect(node.children || []); } };
+      collect(targets);
+      if (method === "targets") return reply(200, { result: targets });
+      const context = args[spec.context];
+      if (context == null || context === "") throw new Error("Explicit context is required for bound browser actions");
+      if (!contexts.has(context)) throw new Error("Context is not in the bound browser");
+      if (method === "navigate" && isWrongPortal(port, args[0])) throw new Error("Wrong platform for the bound browser");
+      const result = method === "closeTab" ? await closeBidiTab(bidi, args[0]) : await bidi[method](...args);
+      reply(200, { result: result ?? null });
+    } catch (error) { reply(400, { error: String(error?.message || error) }); }
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  server.unref();
+  return {
+    url: `http://127.0.0.1:${server.address().port}/bidi`, token,
+    close: () => new Promise((resolve, reject) => { server.close(error => error ? reject(error) : resolve()); server.closeAllConnections(); }),
+  };
+}
+
+export function buildAgentBidiEnv(port, binding, baseEnv = process.env) {
+  const env = { ...baseEnv };
+  for (const key of Object.keys(env)) {
+    if (/^BIDI_WS_URL(?:_|$)/.test(key) || key === "SURVEY_CDP_URL") delete env[key];
+  }
+  return { ...env, SURVEY_PORT: String(port), BROWSER_INSTANCE_ID: getBrowserInstanceId(port), SURVEY_BIDI_RPC_URL: binding.url, SURVEY_BIDI_RPC_TOKEN: binding.token };
+}
 import { autoLaunchDashboardSurvey } from "./dashboard_launcher.mjs";
-import { enforcePlatformLock } from "./platform_lock.mjs";
+import { enforcePlatformLock, isWrongPortal } from "./platform_lock.mjs";
 import { selectSurveyTarget } from "./system1_runner.mjs";
 
 export const ENABLE_FASTPATH = process.env.SURVEY_FASTPATH !== "0";
@@ -177,6 +249,11 @@ export const PORT_TO_BROWSER_INSTANCE = {
   3017: "ea80804c",
 };
 
+// Keep these IDs in sync with the per-service image build args. The baked env is authoritative.
+export function getBrowserInstanceId(port) {
+  return process.env.BROWSER_INSTANCE_ID || PORT_TO_BROWSER_INSTANCE[port] || "unknown";
+}
+
 export const PORT_TO_URL = {
   3013: "https://app.surveyjunkie.com/",
   3014: "https://www.swagbucks.com/surveys",
@@ -224,17 +301,17 @@ function validateTargetMarker(markerPath) {
   return { valid: true, reason: "ok" };
 }
 
-export const LOOK_BACK = "LOOK BACK AT THE SURVEY PAGE AND ANALYZE WHAT IT HAS NOT COMPLETED: if Next/Continue did not advance the page (same URL/question, red validation text, 'please answer/select', required markers), do NOT click Next again. Call browser_inspect to re-read the page, list every unanswered or flagged question, answer each one, and only then click Next. Never click Next more than twice without the page changing.";
+export const LOOK_BACK = "LOOK BACK AT THE SURVEY PAGE AND ANALYZE WHAT IT HAS NOT COMPLETED: if Next/Continue did not advance the page (same URL/question, red validation text, 'please answer/select', required markers), do NOT click Next again. Call bidi.evaluate to re-read the page, list every unanswered or flagged question, answer each one, and only then click Next. Never click Next more than twice without the page changing.";
 
 export function buildNudgePrompt(port, platformName = PORT_TO_PLATFORM[port] || "Assigned Platform") {
-  const instanceId = PORT_TO_BROWSER_INSTANCE[port] || "a16b6f08";
+  const instanceId = getBrowserInstanceId(port);
   const allPorts = [3013, 3014, 3015, 3016, 3017];
   const otherPorts = allPorts.filter((p) => p !== port).join(", ");
   return [
-    `CONTINUE on Port ${port} (${platformName}, browser instance ${instanceId}, CDP http://127.0.0.1:${port}/cdp/json) — do not stop yet. You are mid-run on this bound browser and your completion quota for`,
+    `CONTINUE on Port ${port} (${platformName}, browser instance ${instanceId}, driver-owned BiDi) — do not stop yet. You are mid-run on this bound browser and your completion quota for`,
     `this run is not met. STRICT ISOLATION: Work ONLY on port ${port} (browser instance ${instanceId}); NEVER connect to other ports (${otherPorts}).`,
-    "ACT NOW: call browser_inspect to snapshot the page, then browser_interact to click a survey card on the dashboard and complete it end-to-end.",
-    "Do NOT end your turn with a summary, question, or statement of inability. Keep driving questionnaires using browser_interact and browser_inspect",
+    "ACT NOW: call bidi.evaluate to inspect the page, then bidi.click to click a survey card on the dashboard and complete it end-to-end.",
+    "Do NOT end your turn with a summary, question, or statement of inability. Keep driving questionnaires using bidi.click and bidi.evaluate",
     "until you complete one and hit your quota. Work until your completion quota for this run is met.",
     LOOK_BACK,
   ].join(" ");
@@ -242,9 +319,14 @@ export function buildNudgePrompt(port, platformName = PORT_TO_PLATFORM[port] || 
 
 export function preparePrompt({ rawPrompt, port }) {
   if (!rawPrompt) return "";
-  const instanceId = PORT_TO_BROWSER_INSTANCE[port] || "a16b6f08";
+  const instanceId = getBrowserInstanceId(port);
   const primaryUrl = PORT_TO_URL[port] || "https://app.surveyjunkie.com/";
+  // Retire obsolete browser controls from the base prompt without changing profile/turn contracts.
   let promptText = rawPrompt
+    .replace(/=== BROWSER CONTROLS \(read this first\) ===[\s\S]*?(?==== COMPLETION QUOTA ===)/, "")
+    .replace(/^You are an autonomous survey completion agent.*$/m, "You are an autonomous survey completion agent using the driver-owned BiDi interface.")
+    .replace(/^Start by opening a session.*$/m, "Start with bidi.targets(), select the assigned context, and drive only that browser through bidi.* function calls.")
+    .replaceAll("CDP disconnect", "BiDi disconnect")
     .replaceAll("<PORT>", String(port))
     .replaceAll("<BROWSER_INSTANCE_ID>", instanceId)
     .replaceAll("<PRIMARY_URL>", primaryUrl);
@@ -255,29 +337,36 @@ export function preparePrompt({ rawPrompt, port }) {
   const isolationBlock = [
     "=== STRICT PORT BINDING & ISOLATION (MANDATORY) ===",
     `BOUND CONTAINER: ${containerName} — bound port ${port}.`,
-    `CDP ENDPOINT: http://127.0.0.1:${port}/cdp/json (WebSocket: ws://127.0.0.1:${port}/cdp)`,
+    `DRIVER-OWNED BIDI: The driver process owns the BiDi connection for port ${port}. The agent does NOT get raw WebSocket access.`,
     `BROWSER INSTANCE ID: ${instanceId}`,
-    `START COMMAND: Immediately call browser_session({ action: "start", browser: "${instanceId}" }) as your first action!`,
+    "FUNCTION-CALL BINDING: SURVEY_BIDI_RPC_URL and SURVEY_BIDI_RPC_TOKEN are injected into your tool environment. POST { method: 'bidi.METHOD', args: [...] } with Authorization: Bearer <SURVEY_BIDI_RPC_TOKEN>; JSON replies contain result or error.",
+    "Use a Node tool/REPL to construct this proxy once (never print the token): const bidi = new Proxy({}, {get: (_, method) => async (...args) => {const r = await fetch(process.env.SURVEY_BIDI_RPC_URL, {method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+process.env.SURVEY_BIDI_RPC_TOKEN}, body:JSON.stringify({method:'bidi.'+method,args})}); const data=await r.json(); if(!r.ok) throw new Error(data.error); return data.result;}});",
+    "Exposed methods: bidi.targets(), bidi.navigate(url,context), bidi.evaluate(expression,context,awaitPromise), bidi.callFunction(fn,args,context,awaitPromise), bidi.click(x,y,context), bidi.pointerMove(x,y,context), bidi.type(text,context), bidi.screenshot(context), bidi.closeTab(context). Never connect a WebSocket or create/end a browser session. Cookie import is reserved for the driver migration tooling, not this agent.",
     `PLATFORM: ${platformName}`,
     `PRIMARY DASHBOARD URL: ${primaryUrl}`,
     `CRITICAL ISOLATION RULE: You are assigned strictly and exclusively to port ${port}.`,
     port === 3015
-      ? `You are running on port 3015. All WebSocket and CDP calls must use port 3015.`
+      ? `You are running on port 3015. All BiDi function calls are bound to port 3015.`
       : `NEVER fetch, scan, query, or connect to port 3015 or any other port. Connecting to any port other than ${port} is an instant critical failure.`,
     port === 3013
       ? `You are running on port 3013 for SurveyJunkie. Your dashboard URL is https://app.surveyjunkie.com/. NEVER navigate to OpinionOutpost, Swagbucks, or any other reward portal. Note: Surveys routinely route to external survey partner engines (such as Samplicio, Decipher, Qualtrics, PureSpectrum, Dynata, Cint, etc.) — these are legitimate survey questionnaires; NEVER close them or consider them unwanted!`
       : `NEVER connect to other ports or navigate away from ${platformName}.`,
     `Every single browser interaction, status log line, and report MUST use port ${port} and logs/agent_${port}_status.jsonl.`,
+    "The ONLY permitted transport-port exception is your injected SURVEY_BIDI_RPC_URL: it is the owning driver's local function-call endpoint, NOT another browser container. All browser context IDs must come from bidi.targets() on that interface.",
     "=== FIRST BROWSER ACTIONS (MANDATORY SEQUENCE) ===",
-    `1. Call browser_session({ action: "start", browser: "${instanceId}" })`,
-    "2. Call browser_tabs({ action: 'list' }) to see open tabs.",
-    "3. If a dashboard tab or active survey tab is listed under user tabs, call browser_tabs({ action: 'borrow', tabId: <tabId> }) to attach to and drive it immediately!",
-    `4. If on about:blank, navigate to ${primaryUrl} via browser_page({ action: 'navigate', url: '${primaryUrl}' }).`,
+    "1. Initialize the driver function-call proxy shown above. Never open a raw browser connection.",
+    "2. Call bidi.targets() to see open tabs and their context IDs.",
+    "3. Choose the dashboard or active questionnaire context and supply that context to every bidi.* action.",
+    `4. If on about:blank, call bidi.navigate('${primaryUrl}', context).`,
     "",
+    "=== SURVEY INTERACTION GUIDANCE ===",
+    "Inspect controls with bidi.evaluate(expression,context); scroll with bidi.evaluate('window.scrollBy(0,300)',context); use bidi.click(x,y,context) for clicks and bidi.type(text,context) for text. Use bidi.screenshot(context) if visual verification is needed.",
+    "NEVER reload or navigate away while a prescreener or questionnaire is active. Only close a questionnaire after an explicit terminal outcome. Poll with your tool's wait/sleep, not raw browser access.",
+    LOOK_BACK,
     "=== TAB HYGIENE & STRICT 3-TAB CEILING ===",
     "- Maximum 3 tabs open at any time in your container.",
-    "- When launching surveys that open in new tabs/windows, use browser_tabs(action='borrow', tabId=...) to attach to and drive that tab.",
-    "- When a questionnaire is completed, screened out, or fails, CLOSE that survey tab immediately (via browser_tabs(action='close', tabId=...) or browser_tabs(action='return')) and switch back to the main dashboard tab.",
+    "- When launching surveys that open in new tabs/windows, call bidi.targets() and use the new context ID to drive that tab.",
+    "- When a questionnaire is completed, screened out, or fails, call bidi.closeTab(context) and switch back to the main dashboard context.",
     "- Never accumulate tabs! Keep at most 3 tabs open.",
     "",
     "=== FULL AUTONOMY & TARGET MARKER MANDATE ===",
@@ -297,13 +386,13 @@ export function preparePrompt({ rawPrompt, port }) {
     "=== PLATFORM DASHBOARD LAUNCH SELECTORS ===",
     ...(PORT_TO_PLATFORM[port] === "swagbucks" ? [
       "- Swagbucks (port " + port + "):",
-      "  * Look for button with text 'Start Survey': inspect page via browser_inspect(action='observe') for 'Start Survey' button ref (@eN) or SB reward cards.",
-      "  * Click it via browser_interact(action='click', target='@eN').",
-      "  * Issue B Resolution: Swagbucks frequently launches questionnaires in a NEW tab or window. Run browser_tabs(action='list') and browser_tabs(action='borrow', tabId=...) to drive the questionnaire there.",
+      "  * Look for button with text 'Start Survey': inspect page via bidi.evaluate(expression, context) for 'Start Survey' button coordinates or SB reward cards.",
+      "  * Click it via bidi.click(x, y, context).",
+      "  * Issue B Resolution: Swagbucks frequently launches questionnaires in a NEW tab or window. Run bidi.targets() and use the new context ID to drive the questionnaire there.",
     ] : [
       "- SurveyJunkie (port " + port + "):",
-      "  * Look for button with text 'Start survey': inspect page via browser_inspect(action='observe') for 'Start survey' button ref (@eN) or survey card.",
-      "  * Click it via browser_interact(action='click', target='@eN').",
+      "  * Look for button with text 'Start survey': inspect page via bidi.evaluate(expression, context) for 'Start survey' button coordinates or survey card.",
+      "  * Click it via bidi.click(x, y, context).",
     ]),
     "",
     "=== IDENTITY & ANTI-REFUSAL MANDATE ===",
@@ -450,87 +539,83 @@ export function writeIdleTodayMarker(inboxDir = INBOX, port = PORT) {
 // ---------- tab hygiene & pruning (<= 3 tabs) ----------
 
 /**
- * Prunes excess browser tabs via CDP HTTP endpoints, enforcing a strict ceiling (default <= 3 tabs).
+ * Prunes excess browser tabs via BiDi browsingContext.close, enforcing a strict ceiling (default <= 3 tabs).
  * Preserves the primary platform dashboard tab and the most recent active survey tab.
  *
- * @param {number} port - Container CDP port (e.g. 3013-3017)
+ * @param {number} port - Container BiDi port (e.g. 3013-3017)
  * @param {number} maxTabs - Maximum tabs to keep (default 3)
  * @returns {Promise<{closed: number, remaining: number, error?: string}>}
  */
-export async function pruneExcessTabs(port, maxTabs = 3) {
+export async function pruneExcessTabs(port, maxTabs = 3, options = {}) {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/cdp/json`, { signal: AbortSignal.timeout(3000) });
-    if (!res.ok) return { closed: 0, remaining: 0 };
-    const targets = await res.json();
-    let pages = targets.filter((t) => t.type === "page");
+    return await withBidiClient(port, bidiOptions(options), async bidi => {
+      let pages = await bidiPageTargets(bidi);
 
-    // Proactively close dead/broken error pages (e.g. broken survey links, about:blank)
-    let autoClosed = 0;
-    for (const p of pages) {
-      const u = p.url || "";
-      const t = p.title || "";
-      if (u.includes("researchsurv.com") || t.includes("does not include the proper information") || u === "about:blank") {
-        try {
-          await fetch(`http://127.0.0.1:${port}/cdp/json/close/${p.id}`, { signal: AbortSignal.timeout(2000) });
-          autoClosed++;
-        } catch {}
-      }
-    }
-    if (autoClosed > 0) {
-      pages = pages.filter((p) => {
+      // Proactively close dead/broken error pages (e.g. broken survey links, about:blank)
+      let autoClosed = 0;
+      const autoClosedIds = new Set();
+      for (const p of pages) {
         const u = p.url || "";
         const t = p.title || "";
-        return !u.includes("researchsurv.com") && !t.includes("does not include the proper information") && u !== "about:blank";
-      });
-    }
-
-    if (pages.length <= maxTabs) {
-      return { closed: autoClosed, remaining: pages.length };
-    }
-
-    const platform = PORT_TO_PLATFORM[port] || "";
-    // Identify primary dashboard tab
-    let dashboardIndex = pages.findIndex((p) => {
-      if (platform === "surveyjunkie" && p.url.includes("surveyjunkie.com")) return true;
-      if (platform === "swagbucks" && p.url.includes("swagbucks.com")) return true;
-      return false;
-    });
-    if (dashboardIndex === -1) dashboardIndex = 0;
-
-    const dashboardTab = pages[dashboardIndex];
-    const latestTab = pages[pages.length - 1];
-
-    const keepIds = new Set();
-    keepIds.add(dashboardTab.id);
-    keepIds.add(latestTab.id);
-
-    // Keep most recent tabs up to maxTabs
-    for (let i = pages.length - 1; i >= 0 && keepIds.size < maxTabs; i--) {
-      keepIds.add(pages[i].id);
-    }
-
-    let closed = 0;
-    for (const p of pages) {
-      if (!keepIds.has(p.id)) {
-        try {
-          await fetch(`http://127.0.0.1:${port}/cdp/json/close/${p.id}`, { signal: AbortSignal.timeout(2000) });
-          closed++;
-        } catch {}
+        if (u.includes("researchsurv.com") || t.includes("does not include the proper information") || u === "about:blank") {
+          try {
+            await closeBidiTab(bidi, p.context);
+            autoClosed++;
+            autoClosedIds.add(p.context);
+          } catch {}
+        }
       }
-    }
-    return { closed, remaining: pages.length - closed };
+      if (autoClosed > 0) {
+        pages = pages.filter(p => !autoClosedIds.has(p.context));
+      }
+
+      if (pages.length <= maxTabs) {
+        return { closed: autoClosed, remaining: pages.length };
+      }
+
+      const platform = PORT_TO_PLATFORM[port] || "";
+      // Identify primary dashboard tab
+      let dashboardIndex = pages.findIndex((p) => {
+        if (platform === "surveyjunkie" && p.url.includes("surveyjunkie.com")) return true;
+        if (platform === "swagbucks" && p.url.includes("swagbucks.com")) return true;
+        return false;
+      });
+      if (dashboardIndex === -1) dashboardIndex = 0;
+
+      const dashboardTab = pages[dashboardIndex];
+      const latestTab = pages[pages.length - 1];
+
+      const keepIds = new Set();
+      keepIds.add(dashboardTab.context);
+      keepIds.add(latestTab.context);
+
+      // Keep most recent tabs up to maxTabs
+      for (let i = pages.length - 1; i >= 0 && keepIds.size < maxTabs; i--) {
+        keepIds.add(pages[i].context);
+      }
+
+      let closed = 0;
+      for (const p of pages) {
+        if (!keepIds.has(p.context)) {
+          try {
+            await closeBidiTab(bidi, p.context);
+            closed++;
+          } catch {}
+        }
+      }
+      return { closed: closed + autoClosed, remaining: pages.length - closed };
+    });
   } catch (e) {
     return { closed: 0, remaining: 0, error: e.message };
   }
 }
-
 // ---------- System 1 Fast-Path & Anti-Speeding Pacing Integration ----------
 
 /**
  * Determines whether a given target/URL represents an active questionnaire
  * (as opposed to a platform dashboard, account screen, blank page, or browser UI).
  *
- * @param {Object} target - CDP target or object with { url, title }
+ * @param {Object} target - BiDi target or object with { url, title }
  * @returns {boolean}
  */
 export function isActiveQuestionnaire(target) {
@@ -613,20 +698,16 @@ export function surveyDashboardUrlFor(target) {
 
 /** Navigate a stranded first-party account page back to its survey dashboard. */
 export async function recoverNonSurveyPage(port, options = {}) {
-  const host = options.host || "127.0.0.1";
   try {
-    const res = await fetch(`http://${host}:${port}/cdp/json`, { signal: AbortSignal.timeout(3000) });
-    if (!res.ok) return { recovered: false, reason: "cdp_fetch_failed" };
-    const targets = await res.json();
-    const target = targets.find((t) => t && (t.type === "page" || !t.type) && surveyDashboardUrlFor(t));
-    const dashboardUrl = surveyDashboardUrlFor(target);
-    if (!target || !dashboardUrl) return { recovered: false, reason: "not_on_non_survey_page" };
-    const tp = new URL(target.url).pathname.replace(/\/+$/, "").toLowerCase();
-    if (tp === "" || tp === "/surveys" || tp === "/dashboard") return { recovered: false, reason: "already_on_dashboard" };
-    await withCDPSession(port, { host, target }, async (send) => {
-      await send("Page.navigate", { url: dashboardUrl });
+    return await withBidiClient(port, bidiOptions(options), async bidi => {
+      const target = (await bidi.targets()).find(t => isPageContext(t) && surveyDashboardUrlFor(t));
+      const dashboardUrl = surveyDashboardUrlFor(target);
+      if (!target || !dashboardUrl) return { recovered: false, reason: "not_on_non_survey_page" };
+      const tp = new URL(target.url).pathname.replace(/\/+$/, "").toLowerCase();
+      if (tp === "" || tp === "/surveys" || tp === "/dashboard") return { recovered: false, reason: "already_on_dashboard" };
+      await bidi.navigate(dashboardUrl, target.context);
+      return { recovered: true, from: target.url, to: dashboardUrl };
     });
-    return { recovered: true, from: target.url, to: dashboardUrl };
   } catch (err) {
     return { recovered: false, reason: String(err?.message || err) };
   }
@@ -654,38 +735,46 @@ export function createRepeatedTargetGuard(maxAttempts = 3) {
 }
 
 /**
- * Checks if the container currently has an active questionnaire page target open in CDP.
+ * Checks if the container currently has an active questionnaire page target open in BiDi.
  *
- * @param {number} port - Container CDP port
+ * @param {number} port - Container BiDi port
  * @returns {Promise<boolean>}
  */
-export async function isTargetPageActiveQuestionnaire(port) {
+export async function isTargetPageActiveQuestionnaire(port, options = {}) {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/cdp/json`, { signal: AbortSignal.timeout(3000) });
-    if (!res.ok) return false;
-    const targets = await res.json();
-    if (!Array.isArray(targets) || targets.length === 0) return false;
-    const pages = targets.filter((t) => t && (t.type === "page" || !t.type) && t.url && /^https?:\/\//i.test(t.url));
-    if (pages.length === 0) return false;
-    const latest = pages[pages.length - 1];
-    if (isActiveQuestionnaire(latest)) return true;
-    return pages.some((p) => isActiveQuestionnaire(p));
-  } catch {
-    return false;
-  }
+    return await withBidiClient(port, bidiOptions(options), async bidi => {
+      const pages = await bidiPageTargets(bidi);
+      const httpPages = pages.filter(t => t.url && /^https?:\/\//i.test(t.url));
+      return httpPages.some(isActiveQuestionnaire);
+    });
+  } catch { return false; }
 }
 
 /**
  * Attempts System 1 fast-path execution against an active container port.
  *
- * @param {number} port - Container CDP port
+ * @param {number} port - Container BiDi port
  * @param {Object} [options={}] - Options (runner, publisher, send, persona, sleepFn)
  * @returns {Promise<{handled: boolean, reason?: string, pacedMs?: number, optionClicked?: string, nextClicked?: boolean, decision?: Object}>}
  */
 export async function attemptFastPath(port, options = {}) {
   try {
     const runner = options.runner || tryExecuteFastPath;
-    const res = await runner(port, options);
+    const res = options.runner || options.send
+      ? await runner(port, options)
+      : await withBidiClient(port, bidiOptions(options), async bidi => {
+        const target = selectSurveyTarget(await bidiPageTargets(bidi));
+        if (!target) return { handled: false, reason: "no_active_questionnaire" };
+        return runner(port, {
+          ...options,
+          // Injecting send must not disable the standalone runner's default neural fallback.
+          useNeuralLaya: options.useNeuralLaya ?? (
+            options.fetchFn != null || process.env.SURVEY_NEURAL_LAYA === "1" ||
+            process.env.ENABLE_NEURAL_LAYA === "true" || process.env.SURVEY_NEURAL_LAYA !== "0"
+          ),
+          send: createBidiSend(bidi, target.context), isIframe: false,
+        });
+      });
 
     if (res && res.handled) {
       const pacedMs = res.pacedMs ?? 0;
@@ -750,32 +839,29 @@ export async function attemptFastPath(port, options = {}) {
 // ---------- DOM Liveness Heartbeat Watchdog ----------
 
 /**
- * Periodically queries CDP for the active survey/page target.
+ * Periodically queries BiDi for the active survey/page target.
  * If the page state (URL + title) remains unchanged for > maxStallMs, triggers onStall.
  */
 export function createDomLivenessHeartbeat({
   port,
   maxStallMs = 3 * 60 * 1000,
   pollIntervalMs = 30 * 1000,
-  fetchJson,
+  targetsFn,
+  bidi,
   onStall,
-  cdpAction,
+  bidiAction,
 } = {}) {
   let timer = null;
   let stopped = false;
   let lastKey = null;
   let lastChangeTime = Date.now();
 
-  const doFetch = fetchJson || (async (url) => {
-    const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  });
+  const getTargets = targetsFn || (() => withBidiClient(port, bidiOptions({ bidi }), bidiPageTargets));
 
   async function check() {
     if (stopped) return;
     try {
-      const targets = await doFetch(`http://127.0.0.1:${port}/cdp/json`);
+      const targets = await getTargets();
       if (stopped || !Array.isArray(targets) || targets.length === 0) return;
 
       const pages = targets.filter((t) => t && (t.type === "page" || !t.type));
@@ -806,15 +892,15 @@ export function createDomLivenessHeartbeat({
               });
             } catch {}
           }
-          if (typeof cdpAction === "function") {
+          if (typeof bidiAction === "function") {
             try {
-              await cdpAction({ port, target, stalledMs });
+              await bidiAction({ port, target, stalledMs });
             } catch {}
           }
         }
       }
     } catch {
-      // Network/CDP errors shouldn't crash the heartbeat loop
+      // Network/BiDi errors shouldn't crash the heartbeat loop
     }
   }
 
@@ -1237,17 +1323,15 @@ function runTurn(argsArr) {
           cwd: WS,
           stdio: ["ignore", "pipe", "pipe"],
           env: {
-            ...process.env,
+            ...buildAgentBidiEnv(PORT, agentBidiInterface),
             SPARK_API_KEY: "spark-local",
             UNSLOTH_STUDIO_API_KEY: process.env.UNSLOTH_STUDIO_API_KEY || "sk-unsloth-3806b3388ca2c8f925f8a2a7aeb78445",
             UNSLOTH_STUDIO_BASE_URL: process.env.UNSLOTH_STUDIO_BASE_URL || "http://tank.tail576f3e.ts.net:8888/v1",
             DSH_PERMISSION_MODE: "danger-full-access",
-            SURVEY_PORT: PORT ? String(PORT) : "3013",
-            SURVEY_CDP_URL: PORT ? `http://127.0.0.1:${PORT}` : "http://127.0.0.1:3013",
           },
         });
       } else {
-        child = spawn("codex", argsArr, { cwd: WS, stdio: ["ignore", "pipe", "pipe"] });
+        child = spawn("codex", argsArr, { cwd: WS, stdio: ["ignore", "pipe", "pipe"], env: buildAgentBidiEnv(PORT, agentBidiInterface) });
       }
       streams = setupCodexStreams({
         child,
@@ -1352,7 +1436,9 @@ function onSignal(sig) {
   setTimeout(() => finishClean(0), 4000).unref();
 }
 
-function finishClean(code) {
+async function finishClean(code) {
+  try { await agentBidiInterface?.close(); } catch {}
+  try { await driverBidi?.close(); } catch (error) { log("warn", "BiDi session cleanup failed", { err: String(error) }); }
   try {
     if (publisher) publisher.close();
   } catch {}
@@ -1366,6 +1452,16 @@ async function main() {
   // Reset/truncate logs on fresh driver deployment
   try { fs.writeFileSync(AGENT_LOG, "", "utf-8"); } catch {}
   try { fs.writeFileSync(AGENT_STDERR_LOG, "", "utf-8"); } catch {}
+
+  try {
+    driverBidi = await connectBidi(PORT, { createSession: true });
+    agentBidiInterface = await createAgentBidiInterface({ port: PORT, bidi: driverBidi });
+  } catch (error) {
+    writeTechIssue("bidi_session_unavailable", String(error));
+    log("error", "cannot initialize driver-owned BiDi session", { err: String(error) });
+    finishClean(EXIT_TECH_ISSUE);
+    return;
+  }
 
   // Capture baseline balance BEFORE starting any turns to enable delta-based
   // target verification. This prevents premature exit on stale/lifetime balances.
@@ -1462,7 +1558,7 @@ async function main() {
     // evaluate and execute non-autoregressive responses to avoid heavy LLM turn overhead.
     if (ENABLE_FASTPATH) {
       try {
-        await enforcePlatformLock(PORT, { log: (m) => log("warn", m) });
+        await enforcePlatformLock(PORT, bidiOptions({ log: (m) => log("warn", m) }));
         const recovery = await recoverNonSurveyPage(PORT);
         if (recovery.recovered) {
           log("info", "returned non-survey platform page to survey dashboard", recovery);
@@ -1471,7 +1567,7 @@ async function main() {
         let isSurveyActive = await isTargetPageActiveQuestionnaire(PORT);
         if (!isSurveyActive) {
           try {
-            const launchRes = await autoLaunchDashboardSurvey(PORT);
+            const launchRes = await autoLaunchDashboardSurvey(PORT, bidiOptions());
             if (launchRes && launchRes.launched) {
               log("info", `dashboard auto-launched survey via ${launchRes.action} ("${launchRes.targetLabel}")`);
               appendStatus({

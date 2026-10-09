@@ -39,7 +39,7 @@ const hbStall = createDomLivenessHeartbeat({
   port: 3013,
   maxStallMs: 50,
   pollIntervalMs: 15,
-  fetchJson: async () => staticPages,
+  targetsFn: async () => staticPages,
   onStall: async (telemetry) => {
     stalls.push(telemetry);
   },
@@ -66,7 +66,7 @@ const hbReset = createDomLivenessHeartbeat({
   port: 3014,
   maxStallMs: 80,
   pollIntervalMs: 15,
-  fetchJson: async () => dynamicPages,
+  targetsFn: async () => dynamicPages,
   onStall: async (telemetry) => {
     resetStalls.push(telemetry);
   },
@@ -102,7 +102,7 @@ const hbStop = createDomLivenessHeartbeat({
   port: 3013,
   maxStallMs: 40,
   pollIntervalMs: 15,
-  fetchJson: async () => {
+  targetsFn: async () => {
     pollCount++;
     return [{ id: "tab-1", type: "page", url: "https://example.com", title: "Title" }];
   },
