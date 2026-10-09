@@ -18,6 +18,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BidiClient } from "./bidi_control.mjs";
 
+// webSocketUrl is the W3C WebDriver BiDi negotiation capability. Do not use
+// the unsupported moz:debugger option; geckodriver exposes the returned URL
+// only when this standard capability is requested.
+export const BIDI_SESSION_CAPABILITIES = Object.freeze({
+  browserName: "firefox",
+  pageLoadStrategy: "eager",
+  webSocketUrl: true,
+});
 
 // /wd/ proxies the container's geckodriver HTTP listener on 4444.
 // webdriverUrl also permits a direct http://host:4444 endpoint in tooling/tests.
@@ -135,7 +143,7 @@ export async function bootstrapBidiSession(port, options = {}) {
   }
   const value = await webdriverRequest(port, "/session", options, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ capabilities: { alwaysMatch: { browserName: "firefox", webSocketUrl: true } } }),
+    body: JSON.stringify({ capabilities: { alwaysMatch: BIDI_SESSION_CAPABILITIES } }),
   });
   try {
     const details = sessionDetails(value);
@@ -177,7 +185,7 @@ export async function connectBidi(port, options = {}) {
         const res = await fetchFn(`${webdriverBase(port, options)}/session`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ capabilities: { alwaysMatch: { browserName: "firefox", webSocketUrl: true } } }),
+          body: JSON.stringify({ capabilities: { alwaysMatch: BIDI_SESSION_CAPABILITIES } }),
           signal: AbortSignal.timeout(timeoutMs),
         });
         const session = await res.json();

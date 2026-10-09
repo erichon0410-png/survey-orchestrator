@@ -540,7 +540,7 @@ test("BiDi connection bootstrap uses WebDriver HTTP and remaps the returned sock
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], "http://127.0.0.1:3013/wd/session");
   assert.equal(calls[0][1].method, "POST");
-  assert.deepEqual(JSON.parse(calls[0][1].body).capabilities.alwaysMatch, { browserName: "firefox", webSocketUrl: true });
+  assert.deepEqual(JSON.parse(calls[0][1].body).capabilities.alwaysMatch, { browserName: "firefox", pageLoadStrategy: "eager", webSocketUrl: true });
   assert.equal(constructed.wsUrl, "ws://127.0.0.1:3013/cdp/session/session-a");
   await bidi.close();
 });

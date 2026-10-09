@@ -23,7 +23,7 @@ async function fixture(t, { listSupported = true, failures = 0 } = {}) {
     if (req.method === 'GET' && req.url === '/session/test-session/url') return session?.sessionId === 'test-session' ? reply(200, 'about:blank') : reply(404, { error: 'invalid session id' });
     if (req.method === 'POST' && req.url === '/session') {
       let body = ''; for await (const chunk of req) body += chunk;
-      assert.deepEqual(JSON.parse(body), { capabilities: { alwaysMatch: { browserName: 'firefox', webSocketUrl: true } } });
+      assert.deepEqual(JSON.parse(body), { capabilities: { alwaysMatch: { browserName: 'firefox', pageLoadStrategy: 'eager', webSocketUrl: true } } });
       assert.equal(session, null, 'must not create two sessions');
       session = { sessionId: 'test-session', capabilities: { webSocketUrl: 'ws://localhost:9222/session/test-session' } };
       return reply(200, session);
