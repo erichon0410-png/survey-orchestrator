@@ -11,7 +11,7 @@ export function generateBackgroundPatch(src) {
 /** Register before navigation so browser-driven new documents get stealth too. */
 export async function registerVirtualCursorPreload(bidi, context) {
   return await bidi.bidi("script.addPreloadScript", {
-    function: getVirtualCursorScript(),
+    functionDeclaration: getVirtualCursorScript(),
     contexts: [context],
   });
 }

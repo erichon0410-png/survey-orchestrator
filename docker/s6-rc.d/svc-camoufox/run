@@ -4,7 +4,7 @@ set -e
 export HOME=/config
 TARGET_URL="${DEFAULT_URL:-https://app.surveyjunkie.com/}"
 
-echo "[svc-camoufox] Starting geckodriver + Camoufox (HTTP 4444, BiDi WS 9222)..."
+echo "[svc-camoufox] Starting geckodriver + Camoufox (HTTP 4444, session-assigned BiDi WS)..."
 
 # Wait for display socket readiness before launching the headed browser.
 for i in $(seq 1 30); do
@@ -12,10 +12,8 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
-# WebDriver HTTP on 4444; persistent Firefox profile, no headless browser.
+# WebDriver HTTP on 4444. Headed mode is Firefox's default; the client sets
+# the persistent profile through moz:firefoxOptions at session creation.
 exec /usr/local/bin/geckodriver \
   --port 4444 \
-  --websocket-port 9222 \
-  --binary /usr/local/bin/camoufox-browser \
-  --profile "${FIREFOX_PROFILE}" \
-  --headless false
+  --binary /usr/local/bin/camoufox-browser

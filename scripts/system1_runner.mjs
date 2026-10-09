@@ -647,7 +647,7 @@ export async function tryExecuteFastPath(port, options = {}) {
     return await withBidiSession(port, options, async (bidi, context, meta) => {
       if (!meta?.isIframe) {
         const cursor = getVirtualCursorScript();
-        await bidi.bidi("script.addPreloadScript", { function: cursor, contexts: [context] });
+        await bidi.bidi("script.addPreloadScript", { functionDeclaration: cursor, contexts: [context] });
         await bidi.evaluate(`(${cursor})()`, context);
       }
       return await runFastPath(bidi, { ...options, context, isIframe: meta?.isIframe });

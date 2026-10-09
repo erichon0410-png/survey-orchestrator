@@ -302,6 +302,10 @@ await test('6. tryExecuteFastPath standalone port invocation over BiDi session',
         result = { type: "success", realm: "test-realm", result: encodeRemoteValue(value) };
       } else if (command.method === "script.addPreloadScript") {
         assert.deepEqual(command.params.contexts, ["target-page-1"]);
+        if (typeof command.params.functionDeclaration !== "string" || Object.hasOwn(command.params, "function")) {
+          ws.send(JSON.stringify({ type: "error", id: command.id, error: "invalid argument", message: "addPreloadScript requires functionDeclaration" }));
+          return;
+        }
         result = { script: "cursor-preload" };
       } else {
         assert.ok(["input.performActions", "browsingContext.activate"].includes(command.method), command.method);

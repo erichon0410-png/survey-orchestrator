@@ -41,7 +41,7 @@ test("registerVirtualCursorPreload registers the shared callback for the request
   assert.strictEqual(await patcher.registerVirtualCursorPreload(bidi, "tab-03"), response);
   assert.deepEqual(calls, [{
     method: "script.addPreloadScript",
-    params: { function: getVirtualCursorScript(), contexts: ["tab-03"] },
+    params: { functionDeclaration: getVirtualCursorScript(), contexts: ["tab-03"] },
   }]);
 });
 
@@ -76,7 +76,7 @@ test("preload is callable and installs cursor and navigator overrides on each fr
   assert.equal(typeof patcher.registerVirtualCursorPreload, "function");
   let source;
   await patcher.registerVirtualCursorPreload({
-    async bidi(_method, params) { source = params.function; return {}; },
+    async bidi(_method, params) { source = params.functionDeclaration; return {}; },
   }, "tab-03");
   // Simulate the browser invoking the registered callback for navigation,
   // popup and startup documents; no driver-side navigation/evaluate hook.

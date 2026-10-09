@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { BidiClient, decodeRemoteValue } from '../scripts/bidi_control.mjs';
 
 // No network or browser: exercise the client's actual message/event handlers.
@@ -232,12 +233,12 @@ test('decoding an own __proto__ property does not change the object prototype', 
   assert.equal(decoded.polluted, undefined);
 });
 
-test('callFunction sends the plan-defined function/arguments/target shape and decodes', async t => {
+test('callFunction sends functionDeclaration with LocalValue arguments and decodes', async t => {
   const { client, ws } = await fixture(t);
   const fn = '(value) => value';
   const args = [{ type: 'string', value: 'Hello' }];
   assert.equal(await expectCommand(ws, client.callFunction(fn, args, 1, false),
-    'script.callFunction', { function: fn, arguments: args, target: { context: 1 }, awaitPromise: false },
+    'script.callFunction', { functionDeclaration: fn, arguments: args, target: { context: 1 }, awaitPromise: false },
     { type: 'success', realm: 'test', result: { type: 'string', value: 'Hello' } }), 'Hello');
 });
 
@@ -281,9 +282,60 @@ test('screenshot returns result.data, not a top-level data property', async t =>
   assert.equal(await captured, 'iVBORw0KGgo=');
 });
 
-test('setCookie uses BiDi storage.setCookie with cookie objects', async t => {
+test('setCookie sends one cookie with a typed BytesValue without mutating the input', async t => {
   const { client, ws } = await fixture(t);
-  const cookies = [{ name: 'session', value: 'abc', domain: 'example.com', path: '/',
-    secure: true, httpOnly: true, expiry: 1900000000, sameSite: 'lax' }];
-  await expectCommand(ws, client.setCookie(cookies), 'storage.setCookie', { cookies });
+  const cookie = { name: 'session', value: 'abc', domain: 'example.com', path: '/',
+    secure: true, httpOnly: true, expiry: 1900000000, sameSite: 'lax' };
+  await expectCommand(ws, client.setCookie(cookie), 'storage.setCookie', {
+    cookie: { ...cookie, value: { type: 'string', value: 'abc' } },
+  });
+  assert.equal(cookie.value, 'abc');
+});
+
+test('setCookie imports an array with separate commands and preserves typed values', async t => {
+  const { client, ws } = await fixture(t);
+  const cookies = [
+    { name: 'first', value: 'abc', domain: 'example.com' },
+    { name: 'second', value: { type: 'string', value: '' }, domain: 'example.com' },
+  ];
+  const imported = client.setCookie(cookies);
+  // Observe the result before asserting so teardown cannot leave an unhandled rejection.
+  const settled = imported.catch(() => {});
+  t.after(() => settled);
+  assert.deepEqual(ws.sent[0].params, {
+    cookie: { ...cookies[0], value: { type: 'string', value: 'abc' } },
+  });
+  ws.respond(ws.sent[0].id, { partitionKey: {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ws.sent.length, 2);
+  assert.equal(ws.sent[1].method, 'storage.setCookie');
+  assert.deepEqual(ws.sent[1].params, { cookie: cookies[1] });
+  ws.respond(ws.sent[1].id, { partitionKey: {} });
+  assert.equal((await imported).length, 2);
+  assert.equal(cookies[0].value, 'abc');
+  const before = ws.sent.length;
+  assert.deepEqual(await client.setCookie([]), []);
+  assert.equal(ws.sent.length, before);
+});
+
+test('Camoufox s6 launches geckodriver with only HTTP port and browser binary flags', () => {
+  const run = readFileSync(new URL('../docker/s6-rc.d/svc-camoufox/run', import.meta.url), 'utf8');
+  const command = run.slice(run.indexOf('exec /usr/local/bin/geckodriver'))
+    .replace(/\\\n/g, ' ').trim().split(/\s+/);
+  assert.deepEqual(command, [
+    'exec', '/usr/local/bin/geckodriver', '--port', '4444',
+    '--binary', '/usr/local/bin/camoufox-browser',
+  ]);
+});
+
+test('Camoufox nginx strips the external WebDriver /wd/ prefix', () => {
+  const dockerfile = readFileSync(new URL('../docker/Dockerfile.camoufox', import.meta.url), 'utf8');
+  assert.match(dockerfile, /location \/wd\/ \{\\n\s*proxy_pass http:\/\/127\.0\.0\.1:4444\/;/);
+  assert.ok(!dockerfile.includes('proxy_pass http://127.0.0.1:4444/wd/;'));
+});
+
+test('Camoufox WebDriver proxy forwards the upstream Host including its port', () => {
+  const dockerfile = readFileSync(new URL('../docker/Dockerfile.camoufox', import.meta.url), 'utf8');
+  const location = dockerfile.slice(dockerfile.indexOf('location /wd/ {')).split('}')[0];
+  assert.ok(location.includes('proxy_set_header Host $proxy_host;'));
 });

@@ -176,7 +176,7 @@ export class BidiClient {
 
   async callFunction(fn, args, context, awaitPromise = true) {
     const response = await this.bidi('script.callFunction', {
-      function: fn, arguments: args, target: { context }, awaitPromise,
+      functionDeclaration: fn, arguments: args, target: { context }, awaitPromise,
     });
     return decodeScriptResult(response.result);
   }
@@ -218,8 +218,19 @@ export class BidiClient {
     return response.result.data;
   }
 
-  setCookie(cookies) {
-    return this.bidi('storage.setCookie', { cookies });
+  async setCookie(cookie) {
+    if (Array.isArray(cookie)) {
+      const responses = [];
+      for (const entry of cookie) responses.push(await this.setCookie(entry));
+      return responses;
+    }
+    return this.bidi('storage.setCookie', {
+      cookie: {
+        ...cookie,
+        value: typeof cookie.value === 'string'
+          ? { type: 'string', value: cookie.value } : cookie.value,
+      },
+    });
   }
 
   async close() {

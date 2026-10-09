@@ -28,7 +28,7 @@ RUN wget -q "https://github.com/mozilla/geckodriver/releases/download/v${GECKODR
 RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && apt-get install -y nodejs
 
 # /cdp/ carries BiDi WS; /wd/ exposes WebDriver HTTP session management.
-RUN sed -i '/location SUBFOLDER {/i \  location /cdp/ {\n    proxy_pass http://127.0.0.1:9222/;\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n    proxy_set_header Host $host;\n    proxy_read_timeout 3600s;\n    proxy_send_timeout 3600s;\n  }\n  location /wd/ {\n    proxy_pass http://127.0.0.1:4444/wd/;\n    proxy_http_version 1.1;\n    proxy_set_header Host $host;\n    proxy_read_timeout 3600s;\n  }' /defaults/default.conf
+RUN sed -i '/location SUBFOLDER {/i \  location /cdp/ {\n    proxy_pass http://127.0.0.1:9222/;\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n    proxy_set_header Host $host;\n    proxy_read_timeout 3600s;\n    proxy_send_timeout 3600s;\n  }\n  location /wd/ {\n    proxy_pass http://127.0.0.1:4444/;\n    proxy_http_version 1.1;\n    proxy_set_header Host $proxy_host;\n    proxy_read_timeout 3600s;\n  }' /defaults/default.conf
 
 # Register a complete s6 longrun service, including the source type file.
 COPY docker/s6-rc.d/svc-camoufox /etc/s6-overlay/s6-rc.d/svc-camoufox

@@ -11,7 +11,7 @@ export function remoteValue(value) {
 function validateRequest({ method, params }) {
   if (method === "browsingContext.getTree") return null;
   if (method === "script.evaluate" || method === "script.callFunction") {
-    const script = method === "script.evaluate" ? params.expression : params.function;
+    const script = method === "script.evaluate" ? params.expression : params.functionDeclaration;
     return typeof script === "string" && params.target?.context != null && typeof params.awaitPromise === "boolean" &&
       (method !== "script.callFunction" || Array.isArray(params.arguments)) ? null : "invalid argument";
   }

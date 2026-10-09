@@ -469,9 +469,16 @@ test("Read-only capture decodes BiDi values without navigation, input, or sessio
     assert.deepEqual(result, { ok: true, port: 3013, url: "https://app.surveyjunkie.com/", title: "Dashboard", text: "Balance 100", screenshot_b64: "iVBORw0KGgo=", error: null });
     assert.deepEqual(fixture.requests.map(r => r.method), ["browsingContext.getTree", "browsingContext.captureScreenshot", "script.evaluate"]);
     assert.equal(fixture.closed, 0);
-    const unavailable = await readonly.readContainer({ port: 3013 });
+    const discoveryRequests = [];
+    const unavailable = await readonly.readContainer({ port: 3013, sessionFile: null,
+      fetchFn: async (url, options) => {
+        discoveryRequests.push([url, options.method]);
+        return { ok: true, json: async () => ({ value: { ready: true } }) };
+      },
+    });
     assert.equal(unavailable.ok, false);
     assert.match(unavailable.error, /BiDi session unavailable/);
+    assert.deepEqual(discoveryRequests, [["http://127.0.0.1:3013/wd/status", "GET"]]);
   } finally { await fixture.bidi.close(); }
 });
 
