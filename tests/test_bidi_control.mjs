@@ -320,10 +320,10 @@ test('setCookie imports an array with separate commands and preserves typed valu
 
 test('Camoufox s6 launches geckodriver with only HTTP port and browser binary flags', () => {
   const run = readFileSync(new URL('../docker/s6-rc.d/svc-camoufox/run', import.meta.url), 'utf8');
-  const command = run.slice(run.indexOf('exec /usr/local/bin/geckodriver'))
+  const command = run.slice(run.indexOf('exec /command/s6-setuidgid'))
     .replace(/\\\n/g, ' ').trim().split(/\s+/);
   assert.deepEqual(command, [
-    'exec', '/usr/local/bin/geckodriver', '--port', '4444',
+    'exec', '/command/s6-setuidgid', 'abc', '/usr/local/bin/geckodriver', '--port', '4444',
     '--binary', '/usr/local/bin/camoufox-browser',
   ]);
 });

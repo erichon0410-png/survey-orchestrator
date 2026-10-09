@@ -13,6 +13,7 @@ echo "[svc-camoufox] Starting geckodriver + Camoufox (HTTP 4444, headless, sessi
 
 # WebDriver HTTP on 4444. The client sets the persistent profile through
 # moz:firefoxOptions at session creation.
+mkdir -p /config/.cache
 exec /command/s6-setuidgid abc /usr/local/bin/geckodriver \
   --port 4444 \
   --binary /usr/local/bin/camoufox-browser
