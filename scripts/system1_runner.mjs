@@ -1,23 +1,30 @@
-// scripts/system1_runner.mjs — System 1 Fast-Path Execution Engine & CDP Integration
+// scripts/system1_runner.mjs — System 1 Fast-Path Execution Engine & BiDi Integration
 //
 // Combines lightweight in-page control harvesting (<15ms), heuristic demographic decision,
 // anti-speeding human pacing regulation, and trusted Bézier mouse kinematics into a single
 // non-autoregressive execution pass.
 
-import os from "node:os";
 import path from "node:path";
 import { harvestControls } from "./harvest_controls.mjs";
 import { evaluateControls, evaluateControlsNeural, MEI_LIN_CHEN_PERSONA } from "./system1_decision.mjs";
 import { getPacingSchedule, sleep, enforcePageDwell } from "./human_pacer.mjs";
-import { stealthClick, injectVirtualCursor } from "./stealth_mouse.mjs";
-import { selectPageTarget } from "./cdp_readonly.mjs";
+import { stealthClick, getVirtualCursorScript } from "./stealth_mouse.mjs";
+import { selectPageTarget, withBidiClient, createBidiSend } from "./cdp_readonly.mjs";
 import { isRewardPortalHost } from "./platform_lock.mjs";
 
-let WebSocket;
-try {
-  WebSocket = (await import("ws")).default;
-} catch {
-  WebSocket = (await import(path.join(os.homedir(), ".dsh", "profiles", "web", "node_modules", "ws", "index.js"))).default;
+// Legacy injected send functions remain supported for existing callers and unit fixtures.
+// Real browser sessions always use BidiClient; no CDP socket is opened here.
+function asBidi(client) {
+  if (typeof client !== "function") return client;
+  return {
+    async evaluate(expression) {
+      const response = await client("Runtime.evaluate", { expression, returnByValue: true });
+      if (response?.exceptionDetails) {
+        throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text || JSON.stringify(response.exceptionDetails));
+      }
+      return response?.result?.value;
+    },
+  };
 }
 
 
@@ -47,18 +54,17 @@ export const SCAN_EXPR = `(() => {
   return { sig, errors, textHit: hit ? hit[0] : null, unansweredRadio, emptyRequired };
 })()`;
 
-export async function scanPageForUnanswered(send) {
-  const res = await send("Runtime.evaluate", { expression: SCAN_EXPR, returnByValue: true });
-  return res?.result?.value || null;
+export async function scanPageForUnanswered(bidi, context) {
+  return await asBidi(bidi).evaluate(SCAN_EXPR, context) || null;
 }
 
 /**
  * Decide whether a Next/Continue click may proceed.
  * @returns {Promise<{allow: boolean, reason?: string, scan?: Object}>}
  */
-export async function guardNextClick(send, { strict = false } = {}) {
+export async function guardNextClick(bidi, { strict = false, context } = {}) {
   let scan = null;
-  try { scan = await scanPageForUnanswered(send); } catch {}
+  try { scan = await scanPageForUnanswered(bidi, context); } catch {}
   if (!scan || typeof scan.sig !== "string") return { allow: true };
   const prior = scan.sig === nextTracker.sig ? nextTracker.clicks : 0;
   if (scan.sig !== nextTracker.sig) { nextTracker.sig = scan.sig; nextTracker.clicks = 0; }
@@ -144,87 +150,34 @@ export function selectSurveyTarget(targets, options = {}) {
   return selectPageTarget(targets, options);
 }
 
-/**
- * Manages a bounded CDP session over WebSocket on a selected target page.
- *
- * @param {number} port - CDP remote debugging port
- * @param {Object} [options={}] - Connection options (host, timeoutMs)
- * @param {Function} fn - Async callback receiving (send, ws)
- * @returns {Promise<any>}
- */
-export async function withCDPSession(port, options = {}, fn) {
-  const host = options.host || "127.0.0.1";
-  const timeoutMs = options.timeoutMs ?? 15_000;
-
-  const ac = new AbortController();
-  const to = setTimeout(() => ac.abort(), timeoutMs);
-  let list;
-  try {
-    const res = await fetch(`http://${host}:${port}/cdp/json`, { signal: ac.signal });
-    if (!res.ok) throw new Error(`CDP /json HTTP ${res.status}`);
-    list = await res.json();
-  } finally {
-    clearTimeout(to);
-  }
-
-  const target = selectSurveyTarget(list, options);
-  if (!target || !target.webSocketDebuggerUrl) {
-    throw new Error(`No active page target found on port ${port}`);
-  }
-
-  const wsUrl = String(target.webSocketDebuggerUrl).replace(/ws:\/\/[^/]+/, `ws://${host}:${port}/cdp`);
-  const ws = new WebSocket(wsUrl);
-
-  await new Promise((resolve, reject) => {
-    ws.once("open", resolve);
-    ws.once("error", (e) => reject(new Error(`ws connect: ${e && e.message ? e.message : "connect error"}`)));
-    setTimeout(() => reject(new Error("ws connect timeout")), timeoutMs);
+/** Borrow the driver's BiDi client, or attach to an existing session on this port. */
+export async function withBidiSession(port, options = {}, fn) {
+  return withBidiClient(port, options, async bidi => {
+    const flatten = (contexts, parent = null) => contexts.flatMap(target => [
+      { ...target, id: target.context, type: parent == null ? "page" : "iframe", parent },
+      ...flatten(target.children || [], target.context),
+    ]);
+    const target = options.target || selectSurveyTarget(flatten(await bidi.targets()), options);
+    if (!target || target.context == null) throw new Error(`No active page target found on port ${port}`);
+    const isIframe = target.type === "iframe" || target.parent != null;
+    return fn(bidi, target.context, { target, isIframe });
   });
-
-  const seq = { n: 0 };
-  const send = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      const id = ++seq.n;
-      const sendTimeout = setTimeout(() => {
-        ws.off("message", h);
-        reject(new Error(`CDP timeout: ${method}`));
-      }, timeoutMs);
-      const h = (data) => {
-        let msg;
-        try {
-          msg = JSON.parse(data.toString());
-        } catch {
-          return;
-        }
-        if (msg.id !== id) return;
-        clearTimeout(sendTimeout);
-        ws.off("message", h);
-        if (msg.error) {
-          reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-        } else {
-          resolve(msg.result ?? {});
-        }
-      };
-      ws.on("message", h);
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-
-  try {
-    const isIframe = target?.type === "iframe";
-    return await fn(send, ws, { target, isIframe });
-  } finally {
-    try {
-      ws.close();
-    } catch {}
-  }
 }
 
-export async function clickAndVerifyControl(send, ctrl, options = {}) {
+/** Compatibility export: legacy callers receive a send adapter backed only by BiDi. */
+export async function withCDPSession(port, options = {}, fn) {
+  return withBidiSession(port, options, (bidi, context, meta) =>
+    fn(createBidiSend(bidi, context), bidi._ws, meta));
+}
+
+export async function clickAndVerifyControl(client, ctrl, options = {}) {
+  const bidi = asBidi(client);
+  const context = options.context;
+  const send = typeof client === "function" ? client : createBidiSend(bidi, context);
   await stealthClick(send, ctrl, { ...options, isIframe: options.isIframe });
   if (ctrl && (ctrl.role === "checkbox" || ctrl.role === "radio" || ctrl.type === "checkbox" || ctrl.type === "radio" || ctrl.tag === "div" || ctrl.role === "button" || ctrl.role === "option")) {
     try {
-      const verifyRes = await send("Runtime.evaluate", {
-        expression: `(() => {
+      const verifyRes = await bidi.evaluate(`(() => {
           const sel = ${JSON.stringify(ctrl.selector)};
           let el = null;
           try { el = sel ? document.querySelector(sel) : null; } catch {}
@@ -259,24 +212,27 @@ export async function clickAndVerifyControl(send, ctrl, options = {}) {
             return { checked: recheck, escalated: true };
           }
           return { checked: isChecked, escalated: false };
-        })()`,
-        returnByValue: true,
-      });
-      if (verifyRes?.result?.value?.escalated) {
-        console.log(`[fastpath] Post-click verification: escalated phantom click to text label for "${ctrl.label}" (checked: ${verifyRes.result.value.checked})`);
+        })()`, context);
+      if (verifyRes?.escalated) {
+        console.log(`[fastpath] Post-click verification: escalated phantom click to text label for "${ctrl.label}" (checked: ${verifyRes.checked})`);
       }
     } catch {}
   }
 }
 
 /**
- * Runs fast-path decision and human-paced execution on an active CDP session send function.
+ * Runs fast-path decision and human-paced execution on an active BiDi session.
  *
- * @param {Function} send - CDP send function (method, params)
+ * @param {Object|Function} client - BidiClient, or a legacy injected send function
  * @param {Object} [options={}]
  * @returns {Promise<Object>} Execution result object
  */
-async function runFastPath(send, options = {}) {
+async function runFastPath(client, options = {}) {
+  const bidi = asBidi(client);
+  const context = options.context;
+  // harvestControls and stealthClick retain their legacy signatures; this adapter
+  // translates their evaluate/move/click calls to BidiClient methods, never CDP.
+  const send = typeof client === "function" ? client : createBidiSend(bidi, context);
   const persona = options.persona || MEI_LIN_CHEN_PERSONA;
   const sleepFn = options.sleepFn || sleep;
 
@@ -346,8 +302,7 @@ async function runFastPath(send, options = {}) {
         if (groupDecision.type === "text") {
           const textVal = groupDecision.textValue;
           const sel = groupDecision.targetControl.selector;
-          await send("Runtime.evaluate", {
-            expression: `(() => {
+          await bidi.evaluate(`(() => {
               let inp = null;
               try {
                 inp = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : `null`};
@@ -375,25 +330,20 @@ async function runFastPath(send, options = {}) {
               inp.dispatchEvent(new Event("input", { bubbles: true }));
               inp.dispatchEvent(new Event("change", { bubbles: true }));
               return true;
-            })()`,
-            returnByValue: true,
-          });
+            })()`, context);
         } else if (groupDecision.targetControl?.role === "option" || groupDecision.targetControl?.tag === "option") {
           const optVal = groupDecision.targetControl.value;
           const selCss = groupDecision.targetControl.selector || grp.selector;
-          await send("Runtime.evaluate", {
-            expression: `(() => {
+          await bidi.evaluate(`(() => {
               const sel = document.querySelector(${JSON.stringify(selCss)});
               if (!sel) return false;
               sel.value = ${JSON.stringify(optVal)};
               sel.dispatchEvent(new Event("input", { bubbles: true }));
               sel.dispatchEvent(new Event("change", { bubbles: true }));
               return true;
-            })()`,
-            returnByValue: true,
-          });
+            })()`, context);
         } else {
-          await clickAndVerifyControl(send, groupDecision.targetControl, { ...options, isIframe: options.isIframe });
+          await clickAndVerifyControl(client, groupDecision.targetControl, { ...options, isIframe: options.isIframe });
         }
         questionsAnswered++;
         answeredLabels.push(groupDecision.type === "text" ? groupDecision.textValue : groupDecision.targetControl.label);
@@ -453,7 +403,7 @@ async function runFastPath(send, options = {}) {
 
     let nextClicked = false;
     if (nextButton && options.allowSubmit !== false) {
-      const g = await guardNextClick(send);
+      const g = await guardNextClick(bidi, { context });
       if (!g.allow) return { handled: false, reason: g.reason, scan: g.scan, questionsAnswered, answeredLabels };
       const preSubmitDwell = 1500 + Math.floor(Math.random() * 1000);
       await sleepFn(preSubmitDwell);
@@ -498,7 +448,7 @@ async function runFastPath(send, options = {}) {
     if (nextBtn && actionableCount === 0) {
       // Pure interstitial page — but re-scan first: a "Continue" with hidden/unharvested
       // unanswered questions or a validation error must not be clicked blindly.
-      const ig = await guardNextClick(send, { strict: true });
+      const ig = await guardNextClick(bidi, { strict: true, context });
       if (!ig.allow) return { handled: false, reason: ig.reason, scan: ig.scan };
       const interstitialDwell = 2000 + Math.floor(Math.random() * 2000);
       await sleepFn(interstitialDwell);
@@ -552,8 +502,7 @@ async function runFastPath(send, options = {}) {
     const textVal = decision.textValue;
     const sel = targetControl.selector;
     console.log(`[fastpath] Entering text: "${textVal}"`);
-    await send("Runtime.evaluate", {
-      expression: `(() => {
+    await bidi.evaluate(`(() => {
         let inp = null;
         try {
           inp = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : `null`};
@@ -582,24 +531,19 @@ async function runFastPath(send, options = {}) {
         inp.dispatchEvent(new Event("change", { bubbles: true }));
         inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
         return true;
-      })()`,
-      returnByValue: true,
-    });
+      })()`, context);
   } else if (targetControl.role === "option" || targetControl.tag === "option") {
     const optVal = targetControl.value;
     const selCss = targetControl.selector;
     console.log(`[fastpath] Selecting dropdown option: "${targetControl.label}" (value=${optVal}) on ${selCss}`);
-    await send("Runtime.evaluate", {
-      expression: `(() => {
+    await bidi.evaluate(`(() => {
         const sel = document.querySelector(${JSON.stringify(selCss)});
         if (!sel) return false;
         sel.value = ${JSON.stringify(optVal)};
         sel.dispatchEvent(new Event("input", { bubbles: true }));
         sel.dispatchEvent(new Event("change", { bubbles: true }));
         return true;
-      })()`,
-      returnByValue: true,
-    });
+      })()`, context);
   } else {
     const targetsToClick = Array.isArray(decision.targetControls) && decision.targetControls.length > 0
       ? decision.targetControls
@@ -612,7 +556,7 @@ async function runFastPath(send, options = {}) {
         console.log(`[fastpath] Checkbox "${ctrl.label}" already checked, skipping click.`);
       } else {
         console.log(`[fastpath] Clicking option (${ci + 1}/${targetsToClick.length}): "${ctrl.label}" at (${ctrl.x}, ${ctrl.y})`);
-        await clickAndVerifyControl(send, ctrl, { ...options, isIframe: options.isIframe });
+        await clickAndVerifyControl(client, ctrl, { ...options, isIframe: options.isIframe });
         if (ci < targetsToClick.length - 1) {
           const interOptionDwell = 350 + Math.floor(Math.random() * 400);
           await sleepFn(interOptionDwell);
@@ -646,7 +590,7 @@ async function runFastPath(send, options = {}) {
       await sleepFn(schedule.preSubmitDwellMs);
       totalPacedMs += schedule.preSubmitDwellMs;
     }
-    const sg = await guardNextClick(send);
+    const sg = await guardNextClick(bidi, { context });
     if (!sg.allow) return { handled: false, reason: sg.reason, scan: sg.scan };
     console.log(`[fastpath] Clicking next button: "${nextButton.label}"`);
     await stealthClick(send, nextButton, { ...options, isIframe: options.isIframe });
@@ -686,7 +630,7 @@ async function runFastPath(send, options = {}) {
 /**
  * Attempts fast-path execution against a remote browser port or pre-connected session.
  *
- * @param {number} port - CDP remote port (ignored if options.send is passed)
+ * @param {number} port - Browser proxy port (ignored for an injected client + context)
  * @param {Object} [options={}]
  * @returns {Promise<Object>}
  */
@@ -696,18 +640,22 @@ export async function tryExecuteFastPath(port, options = {}) {
       return await runFastPath(options.send, options);
     }
 
-    return await withCDPSession(port, options, async (send, ws, meta) => {
+    if (options.bidi && options.context != null) {
+      return await runFastPath(options.bidi, options);
+    }
+
+    return await withBidiSession(port, options, async (bidi, context, meta) => {
       if (!meta?.isIframe) {
-        try {
-          await injectVirtualCursor(send);
-        } catch {}
+        const cursor = getVirtualCursorScript();
+        await bidi.bidi("script.addPreloadScript", { function: cursor, contexts: [context] });
+        await bidi.evaluate(`(${cursor})()`, context);
       }
-      return await runFastPath(send, { ...options, isIframe: meta?.isIframe });
+      return await runFastPath(bidi, { ...options, context, isIframe: meta?.isIframe });
     });
   } catch (err) {
     return {
       handled: false,
-      reason: `cdp_connection_failed: ${err.message || String(err)}`,
+      reason: `bidi_connection_failed: ${err.message || String(err)}`,
     };
   }
 }

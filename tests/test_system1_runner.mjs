@@ -1,20 +1,14 @@
 // tests/test_system1_runner.mjs — Paced Fast-Path Execution Engine Unit Tests
 import assert from "node:assert/strict";
 import http from "node:http";
-import os from "node:os";
-import path from "node:path";
-import { tryExecuteFastPath, withCDPSession } from "../scripts/system1_runner.mjs";
+import { WebSocketServer } from "ws";
+import test from "node:test";
+import { performance } from "node:perf_hooks";
+import { BidiClient } from "../scripts/bidi_control.mjs";
+import { tryExecuteFastPath, withBidiSession, withCDPSession, guardNextClick, resetNextGuard } from "../scripts/system1_runner.mjs";
 import { MEI_LIN_CHEN_PERSONA } from "../scripts/system1_decision.mjs";
 
-let WebSocket;
-try {
-  WebSocket = (await import("ws")).default;
-} catch {
-  WebSocket = (await import(path.join(os.homedir(), ".dsh", "profiles", "web", "node_modules", "ws", "index.js"))).default;
-}
-
-console.log("[test] 1. tryExecuteFastPath handles demographic choice, paces reading/dwell, clicks option and next button");
-{
+await test('1. tryExecuteFastPath handles demographic choice, paces reading/dwell, clicks option and next button', async () => {
   const mouseEvents = [];
   const sleepCalls = [];
 
@@ -120,10 +114,9 @@ console.log("[test] 1. tryExecuteFastPath handles demographic choice, paces read
   // Next button is at (300, 400) size 100x40 -> press coords should be near center
   assert.ok(pressedEvents[1].x >= 280 && pressedEvents[1].x <= 420, `next click x=${pressedEvents[1].x}`);
   assert.ok(pressedEvents[1].y >= 380 && pressedEvents[1].y <= 440, `next click y=${pressedEvents[1].y}`);
-}
+});
 
-console.log("[test] 2. tryExecuteFastPath handles question without next button");
-{
+await test('2. tryExecuteFastPath handles question without next button', async () => {
   const mouseEvents = [];
   const sleepCalls = [];
 
@@ -155,10 +148,9 @@ console.log("[test] 2. tryExecuteFastPath handles question without next button")
   assert.equal(result.nextClicked, false);
   const pressedEvents = mouseEvents.filter((e) => e.type === "mousePressed");
   assert.equal(pressedEvents.length, 1, "only 1 click when no next button is present");
-}
+});
 
-console.log("[test] 2b. tryExecuteFastPath handles multi-option selection (rhyming attention check)");
-{
+await test('2b. tryExecuteFastPath handles multi-option selection (rhyming attention check)', async () => {
   const mouseEvents = [];
   const sleepCalls = [];
 
@@ -196,10 +188,9 @@ console.log("[test] 2b. tryExecuteFastPath handles multi-option selection (rhymi
   assert.equal(result.nextClicked, true);
   const pressedEvents = mouseEvents.filter((e) => e.type === "mousePressed");
   assert.equal(pressedEvents.length, 3, "2 checkbox clicks + 1 next button click");
-}
+});
 
-console.log("[test] 3. tryExecuteFastPath falls back cleanly to System 2 on textarea / complex controls");
-{
+await test('3. tryExecuteFastPath falls back cleanly to System 2 on textarea / complex controls', async () => {
   let clickDispatched = false;
 
   const mockSend = async (method, params) => {
@@ -226,10 +217,9 @@ console.log("[test] 3. tryExecuteFastPath falls back cleanly to System 2 on text
   assert.equal(result.handled, false);
   assert.equal(result.reason, "needs_system2");
   assert.equal(clickDispatched, false, "must not click anything on fallback");
-}
+});
 
-console.log("[test] 4. tryExecuteFastPath falls back cleanly on ambiguous or low-confidence questions");
-{
+await test('4. tryExecuteFastPath falls back cleanly on ambiguous or low-confidence questions', async () => {
   let clickDispatched = false;
 
   const mockSend = async (method, params) => {
@@ -254,10 +244,9 @@ console.log("[test] 4. tryExecuteFastPath falls back cleanly on ambiguous or low
   assert.equal(result.handled, false);
   assert.equal(result.reason, "needs_system2");
   assert.equal(clickDispatched, false);
-}
+});
 
-console.log("[test] 5. tryExecuteFastPath handles empty controls and harvest errors gracefully");
-{
+await test('5. tryExecuteFastPath handles empty controls and harvest errors gracefully', async () => {
   // A. Empty controls
   const emptySend = async (method) => ({
     result: { value: [] },
@@ -273,105 +262,76 @@ console.log("[test] 5. tryExecuteFastPath handles empty controls and harvest err
   const failResult = await tryExecuteFastPath(3013, { send: failingSend });
   assert.equal(failResult.handled, false);
   assert.ok(failResult.reason.includes("harvest_error") || failResult.reason.includes("Protocol error"));
-}
+});
 
-console.log("[test] 6. tryExecuteFastPath standalone port invocation over CDP session");
-{
-  // A. Unreachable CDP port returns graceful failure without throwing
-  const deadPortResult = await tryExecuteFastPath(59999, { timeoutMs: 300 });
+await test('6. tryExecuteFastPath standalone port invocation over BiDi session', async () => {
+  const deadPortResult = await tryExecuteFastPath(59999, { timeoutMs: 300, wsUrl: "ws://127.0.0.1:59999/session/dead" });
   assert.equal(deadPortResult.handled, false);
-  assert.ok(deadPortResult.reason.includes("cdp_connection_failed") || deadPortResult.reason.includes("ECONNREFUSED") || deadPortResult.reason.includes("fetch failed"));
+  assert.ok(deadPortResult.reason.startsWith("bidi_connection_failed:"), deadPortResult.reason);
 
-  // B. Mock CDP HTTP + WebSocket server
-  if (WebSocket && WebSocket.Server) {
-    let wsServerConnected = false;
-    let evalReceived = false;
-
-    const httpServer = http.createServer((req, res) => {
-      if (req.url === "/cdp/json") {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify([
-            {
-              id: "target-page-1",
-              type: "page",
-              title: "Survey Question",
-              url: "https://survey.example.com/start",
-              webSocketDebuggerUrl: `ws://127.0.0.1:${serverPort}/cdp/target-page-1`,
-            },
-          ])
-        );
+  const httpRequests = [];
+  const commands = [];
+  let wsServerConnected = false;
+  const httpServer = http.createServer((req, res) => {
+    httpRequests.push(req.url);
+    res.writeHead(404);
+    res.end();
+  });
+  const wss = new WebSocketServer({ noServer: true });
+  httpServer.on("upgrade", (request, socket, head) => {
+    assert.equal(request.url, "/cdp/session/test");
+    wss.handleUpgrade(request, socket, head, ws => wss.emit("connection", ws, request));
+  });
+  const controls = [
+    { role: "radio", label: "Female", x: 100, y: 200, w: 20, h: 20, isSubmitOrNext: false },
+    { role: "radio", label: "Male", x: 100, y: 240, w: 20, h: 20, isSubmitOrNext: false },
+    { role: "button", label: "Next", x: 200, y: 350, w: 80, h: 30, isSubmitOrNext: true },
+  ];
+  wss.on("connection", ws => {
+    wsServerConnected = true;
+    ws.on("message", data => {
+      const command = JSON.parse(data.toString());
+      commands.push(command);
+      let result = {};
+      if (command.method === "browsingContext.getTree") {
+        result = { contexts: [{ context: "target-page-1", url: "https://survey.example.com/start", children: [] }] };
+      } else if (command.method === "script.evaluate") {
+        assert.equal(command.params.target.context, "target-page-1");
+        const expression = command.params.expression;
+        const value = expression.includes("checkVisibility") || expression.includes("visibleControls") ? controls : null;
+        result = { type: "success", realm: "test-realm", result: encodeRemoteValue(value) };
+      } else if (command.method === "script.addPreloadScript") {
+        assert.deepEqual(command.params.contexts, ["target-page-1"]);
+        result = { script: "cursor-preload" };
       } else {
-        res.writeHead(404);
-        res.end();
+        assert.ok(["input.performActions", "browsingContext.activate"].includes(command.method), command.method);
+        assert.equal(command.params.context, "target-page-1");
       }
+      ws.send(JSON.stringify({ type: "success", id: command.id, result }));
     });
-
-    const wss = new WebSocket.Server({ noServer: true });
-    httpServer.on("upgrade", (request, socket, head) => {
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit("connection", ws, request);
-      });
+  });
+  await new Promise(resolve => httpServer.listen(0, "127.0.0.1", resolve));
+  const serverPort = httpServer.address().port;
+  try {
+    const fastResult = await tryExecuteFastPath(serverPort, {
+      wsUrl: "ws://container:9222/session/test", useNeuralLaya: false,
+      sleepFn: async () => {}, stepDelayMs: 0, dwellMs: 0, holdMs: 0, settleMs: 0,
     });
-
-    wss.on("connection", (ws) => {
-      wsServerConnected = true;
-      ws.on("message", (msg) => {
-        const req = JSON.parse(msg.toString());
-        if (req.method === "Runtime.evaluate") {
-          evalReceived = true;
-          if (req.params?.expression && (req.params.expression.includes("checkVisibility") || req.params.expression.includes("visibleControls"))) {
-            // Return Female option + Next button for harvestControls
-            ws.send(
-              JSON.stringify({
-                id: req.id,
-                result: {
-                  result: {
-                    value: [
-                      { role: "radio", label: "Female", x: 100, y: 200, w: 20, h: 20, isSubmitOrNext: false },
-                      { role: "radio", label: "Male", x: 100, y: 240, w: 20, h: 20, isSubmitOrNext: false },
-                      { role: "button", label: "Next", x: 200, y: 350, w: 80, h: 30, isSubmitOrNext: true },
-                    ],
-                  },
-                },
-              })
-            );
-            return;
-          }
-          ws.send(JSON.stringify({ id: req.id, result: {} }));
-        } else if (req.method === "Page.addScriptToEvaluateOnNewDocument") {
-          ws.send(JSON.stringify({ id: req.id, result: { identifier: "1" } }));
-        } else if (req.method === "Input.dispatchMouseEvent") {
-          ws.send(JSON.stringify({ id: req.id, result: {} }));
-        } else {
-          ws.send(JSON.stringify({ id: req.id, result: {} }));
-        }
-      });
-    });
-
-    await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
-    const serverPort = httpServer.address().port;
-
-    try {
-      const fastResult = await tryExecuteFastPath(serverPort, {
-        sleepFn: async () => {}, // instant sleep for test speed
-      });
-
-      assert.equal(wsServerConnected, true, "WS server received connection");
-      assert.equal(evalReceived, true, "CDP received evaluate command");
-      assert.equal(fastResult.handled, true, "standalone invocation handled page");
-      assert.equal(fastResult.optionClicked, "Female");
-      assert.equal(fastResult.nextClicked, true);
-    } finally {
-      wss.close();
-      httpServer.close();
-    }
+    assert.equal(wsServerConnected, true, "BiDi server received connection");
+    assert.equal(fastResult.handled, true, fastResult.reason);
+    assert.equal(fastResult.optionClicked, "Female");
+    assert.equal(fastResult.nextClicked, true);
+    assert.ok(commands.some(c => c.method === "script.evaluate"), "BiDi received evaluate command");
+    assert.ok(commands.some(c => c.method === "script.addPreloadScript"), "BiDi registered virtual cursor preload");
+    assert.equal(commands.filter(c => c.method === "input.performActions" && c.params.actions[0].actions.some(a => a.type === "pointerDown")).length, 2);
+    assert.deepEqual(httpRequests, [], "must not request CDP target lists or create a WebDriver session");
+  } finally {
+    await new Promise(resolve => wss.close(resolve));
+    await new Promise(resolve => httpServer.close(resolve));
   }
-}
+});
 
-
-console.log("[test] 7. tryExecuteFastPath neural Laya decision integration");
-{
+await test('7. tryExecuteFastPath neural Laya decision integration', async () => {
   const mockElements = [
     { role: "radio", label: "I rent an apartment", x: 100, y: 200, w: 20, h: 20, isSubmitOrNext: false },
     { role: "radio", label: "I own a single-family home", x: 100, y: 240, w: 20, h: 20, isSubmitOrNext: false },
@@ -414,6 +374,120 @@ console.log("[test] 7. tryExecuteFastPath neural Laya decision integration");
   assert.equal(res.optionClicked, "I own a single-family home");
   assert.equal(res.nextClicked, true);
   assert.ok(res.decision.reason.includes("unsloth_laya_neural"));
+});
+
+await test("BiDi session selects descendant survey contexts and never closes a borrowed client", async () => {
+  let closed = false;
+  const calls = [];
+  const bidi = {
+    targets: async () => [{ context: "portal", url: "https://www.swagbucks.com/surveys", children: [
+      { context: "survey-frame", url: "https://survey.example.com/question", children: [] },
+    ] }],
+    evaluate: async (expression, context) => { calls.push(["evaluate", expression, context]); return "Survey"; },
+    navigate: async (url, context) => { calls.push(["navigate", url, context]); },
+    pointerMove: async (x, y, context) => { calls.push(["move", x, y, context]); },
+    click: async (x, y, context) => { calls.push(["click", x, y, context]); },
+    close: async () => { closed = true; },
+  };
+  const value = await withBidiSession(59999, { bidi }, async (client, context, meta) => {
+    assert.equal(client, bidi);
+    assert.equal(context, "survey-frame");
+    assert.equal(meta.isIframe, true);
+    assert.equal(meta.target.parent, "portal");
+    return 42;
+  });
+  assert.equal(value, 42);
+  await withCDPSession(59999, { bidi }, async send => {
+    assert.deepEqual(await send("Runtime.evaluate", { expression: "document.title" }), { result: { value: "Survey" } });
+    await send("Page.navigate", { url: "https://survey.example.com/next" });
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 20 });
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 20 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 10, y: 20 });
+  });
+  assert.deepEqual(calls, [
+    ["evaluate", "document.title", "survey-frame"],
+    ["navigate", "https://survey.example.com/next", "survey-frame"],
+    ["move", 10, 20, "survey-frame"], ["click", 10, 20, "survey-frame"],
+  ]);
+  const failure = new Error("callback failure");
+  await assert.rejects(withBidiSession(59999, { bidi }, async () => { throw failure; }), error => error === failure);
+  assert.equal(closed, false, "borrowed driver connection must survive success and failure");
+});
+
+await test("BiDi fast path preserves harvest failures and the unanswered Next guard", async () => {
+  const failure = new Error("BiDi script exception: page crashed");
+  const result = await tryExecuteFastPath(59999, {
+    bidi: { evaluate: async () => { throw failure; } }, context: "failed-page", useNeuralLaya: false,
+  });
+  assert.equal(result.handled, false);
+  assert.equal(result.reason, "harvest_error: BiDi script exception: page crashed");
+  resetNextGuard();
+  try {
+    const guard = await guardNextClick({ evaluate: async (expression, context) => {
+      assert.equal(context, "unanswered-page");
+      assert.ok(expression.includes("unansweredRadio"));
+      return { sig: "page|question", errors: [], unansweredRadio: ["q1"], emptyRequired: [] };
+    } }, { context: "unanswered-page", strict: true });
+    assert.equal(guard.allow, false);
+    assert.equal(guard.reason, "validation_unanswered");
+    assert.deepEqual(guard.scan.unansweredRadio, ["q1"]);
+  } finally {
+    resetNextGuard();
+  }
+});
+
+await test("fast path completes in under 50ms", async (t) => {
+  const commands = [];
+  const controls = [
+    { role: "radio", label: "Female", x: 100, y: 200, w: 20, h: 20, isSubmitOrNext: false },
+    { role: "radio", label: "Male", x: 100, y: 240, w: 20, h: 20, isSubmitOrNext: false },
+    { role: "button", label: "Next", x: 200, y: 350, w: 80, h: 30, isSubmitOrNext: true },
+  ];
+  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise(resolve => wss.once("listening", resolve));
+  wss.on("connection", ws => ws.on("message", data => {
+    const command = JSON.parse(data.toString());
+    commands.push(command);
+    let result = {};
+    if (command.method === "script.evaluate") {
+      const expression = command.params.expression;
+      const value = expression.includes("visibleControls") || expression.includes("checkVisibility")
+        ? controls : null;
+      result = { type: "success", realm: "test-realm", result: encodeRemoteValue(value) };
+    }
+    ws.send(JSON.stringify({ type: "success", id: command.id, result }));
+  }));
+  const bidi = new BidiClient({ wsUrl: `ws://127.0.0.1:${wss.address().port}` });
+  try {
+    // Connection setup is outside the budget: the fast path borrows a persistent socket.
+    await bidi.connect();
+    const start = performance.now();
+    const result = await tryExecuteFastPath(59999, {
+      bidi, context: "timing-page", useNeuralLaya: false,
+      // Exclude intentional reading/hover/hold/settle and trajectory pacing, not computation or I/O.
+      sleepFn: async () => {}, stepDelayMs: 0, dwellMs: 0, holdMs: 0, settleMs: 0,
+    });
+    const elapsed = performance.now() - start;
+    assert.equal(result.handled, true, result.reason);
+    assert.equal(result.optionClicked, "Female");
+    assert.equal(result.nextClicked, true);
+    assert.equal(commands.filter(c => c.method === "input.performActions" &&
+      c.params.actions[0].actions.some(a => a.type === "pointerDown")).length, 2);
+    assert.ok(commands.some(c => c.method === "script.evaluate"));
+    assert.ok(commands.every(c => c.params.context === "timing-page" || c.params.target?.context === "timing-page"));
+    assert.ok(elapsed < 50, `fast path took ${elapsed}ms (budget: 50ms)`);
+    t.diagnostic(`fast path elapsed: ${elapsed}ms (budget: 50ms)`);
+  } finally {
+    await bidi.close();
+    await new Promise(resolve => wss.close(resolve));
+  }
+});
+
+function encodeRemoteValue(value) {
+  if (value === null) return { type: "null" };
+  if (Array.isArray(value)) return { type: "array", value: value.map(encodeRemoteValue) };
+  if (typeof value === "object") return { type: "object", value: Object.entries(value).map(([k, v]) => [k, encodeRemoteValue(v)]) };
+  return { type: typeof value, value };
 }
 
 console.log("PASS: test_system1_runner");
