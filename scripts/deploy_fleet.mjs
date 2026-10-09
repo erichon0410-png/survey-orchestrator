@@ -1,15 +1,17 @@
 #!/usr/bin/env node
-// scripts/deploy_fleet.mjs — Deploy individual or all fleet survey agents.
+// scripts/deploy_fleet.mjs — Deploy fleet survey agents (one at a time by default).
 //
 // Usage:
-//   node scripts/deploy_fleet.mjs                    # Deploy all 5 agents
-//   node scripts/deploy_fleet.mjs 3013 3014          # Deploy ports 3013 & 3014 only
+//   node scripts/deploy_fleet.mjs                    # Deploy only port 3013 (memory-safe)
+//   node scripts/deploy_fleet.mjs --single 3014      # Deploy only port 3014
+//   node scripts/deploy_fleet.mjs --parallel         # Opt in to ports 3013 & 3014
 //   node scripts/deploy_fleet.mjs --provider llama-cpp --model Ornith-1.5-9B-Q4_K_M
 //   node scripts/deploy_fleet.mjs --provider openrouter --model stealth/union-alpha
 
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
+import { withBidiClient } from "./cdp_readonly.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -31,26 +33,44 @@ try {
   }
 } catch {}
 
-const argv = process.argv.slice(2);
-const targetPorts = [];
-for (let i = 0; i < argv.length; i++) {
-  const arg = argv[i];
-  if (!arg.startsWith("-") && Number.isFinite(Number(arg))) {
-    targetPorts.push(Number(arg));
+const args = process.argv.slice(2);
+let singlePort = null;
+let parallel = false;
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "--single" && i + 1 < args.length) {
+    singlePort = args[i + 1];
+    i++;
+  } else if (args[i] === "--parallel") {
+    parallel = true;
   }
 }
+let ports;
+if (singlePort) {
+  ports = [singlePort];
+} else if (parallel) {
+  ports = ["3013", "3014"];
+} else {
+  ports = ["3013"]; // default: single-agent (memory-safe)
+}
 
-const portsToDeploy = targetPorts.length > 0 ? targetPorts : FLEET.map(f => f.port);
+console.log(`🚀 Deploying ${ports.length} survey agent(s): [${ports.join(", ")}]...`);
 
-console.log(`🚀 Deploying ${portsToDeploy.length} survey agent(s): [${portsToDeploy.join(", ")}]...`);
-
-for (const port of portsToDeploy) {
-  const item = FLEET.find(f => f.port === port);
+for (const port of ports) {
+  const item = FLEET.find(f => f.port === Number(port));
   if (!item) {
     console.warn(`⚠️  Port ${port} not found in fleet configuration. Skipping.`);
     continue;
   }
   try {
+    // Read-only probe via BidiClient; attach to the configured existing session.
+    // Do not create/delete sessions or launch a browser from deployment readiness.
+    await withBidiClient(port, { timeoutMs: 5000 }, async bidi => {
+      const status = await bidi.bidi("session.status", {}, 5000);
+      if (typeof status.result?.ready !== "boolean") {
+        throw new Error("Invalid BiDi session.status response");
+      }
+      // ready=false is normal for an existing session: no new session can be created.
+    });
     const res = await deployAgent(item, ROOT);
     if (res.ok) {
       console.log(`✅ [Port ${port}] Deployed ${item.platform} (${item.container}) -> Driver PID: ${res.pid}`);

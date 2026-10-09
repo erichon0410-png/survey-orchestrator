@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { isDashboardPage, findDashboardAction } from "../scripts/dashboard_launcher.mjs";
+// Include deployment regressions in both the focused deploy command and npm test.
+import "./test_deploy_fleet.mjs";
 
 console.log("Testing dashboard launcher module...");
 
