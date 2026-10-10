@@ -44,5 +44,5 @@ ENV BROWSER_INSTANCE_ID=${INSTANCE_ID:-unknown}
 
 # /config is persisted by the production volume.
 ENV FIREFOX_PROFILE=/config/.config/camoufox-profile
-RUN mkdir -p /config/.config/camoufox-profile
+RUN mkdir -p /config/.config/camoufox-profile && chown -R 911:911 /config/.config/camoufox-profile
 RUN mkdir -p /config/.cache && chown 911:911 /config/.cache
