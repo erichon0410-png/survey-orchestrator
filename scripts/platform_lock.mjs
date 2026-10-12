@@ -46,7 +46,9 @@ export async function enforcePlatformLock(port, options = {}) {
   const allowed = PORT_ALLOWED_HOST[port];
   if (!allowed) return { recovered: false, hosts: [] };
   const logFn = options.log || ((m) => console.log(m));
-  return withBidiClient(port, options, async bidi => {
+  
+  // If a bidi client is already provided, use it directly (avoids nested session creation/disposal)
+  const run = async (bidi) => {
     const hosts = [];
     const pages = (await bidi.targets()).filter(t => isPageContext(t) && /^https?:/i.test(t.url || ""));
     const wrong = pages.filter(t => isWrongPortal(port, t.url));
@@ -64,5 +66,8 @@ export async function enforcePlatformLock(port, options = {}) {
       logFn(`platform-lock: wrong portal ${host} on port ${port} -> recovered`);
     }
     return { recovered: hosts.length > 0, hosts };
-  });
+  };
+  
+  if (options.bidi) return run(options.bidi);
+  return withBidiClient(port, options, run);
 }
