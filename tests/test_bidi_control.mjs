@@ -328,14 +328,19 @@ test('Camoufox s6 launches geckodriver with only HTTP port and browser binary fl
   ]);
 });
 
-test('Camoufox nginx strips the external WebDriver /wd/ prefix', () => {
+test('Camoufox viewer replaces nginx and retains the WebDriver proxy prefix contract', () => {
   const dockerfile = readFileSync(new URL('../docker/Dockerfile.camoufox', import.meta.url), 'utf8');
-  assert.match(dockerfile, /location \/wd\/ \{\\n\s*proxy_pass http:\/\/127\.0\.0\.1:4444\/;/);
-  assert.ok(!dockerfile.includes('proxy_pass http://127.0.0.1:4444/wd/;'));
+  const viewer = readFileSync(new URL('../docker/viewer_server.mjs', import.meta.url), 'utf8');
+  assert.ok(dockerfile.includes('COPY docker/viewer_server.mjs /docker/viewer_server.mjs'));
+  assert.ok(dockerfile.includes('rm -f /etc/s6-overlay/s6-rc.d/user/contents.d/svc-nginx'));
+  assert.ok(viewer.includes("webdriverUrl = 'http://127.0.0.1:4444'"));
+  assert.ok(viewer.includes('webdriver(req.url.slice(3),'));
 });
 
-test('Camoufox WebDriver proxy forwards the upstream Host including its port', () => {
-  const dockerfile = readFileSync(new URL('../docker/Dockerfile.camoufox', import.meta.url), 'utf8');
-  const location = dockerfile.slice(dockerfile.indexOf('location /wd/ {')).split('}')[0];
-  assert.ok(location.includes('proxy_set_header Host $proxy_host;'));
+test('Camoufox WebDriver proxy lets Node set the upstream Host including its port', () => {
+  const viewer = readFileSync(new URL('../docker/viewer_server.mjs', import.meta.url), 'utf8');
+  assert.ok(viewer.includes("'upgrade', 'host'"), 'the external Host is excluded from forwarded headers');
+  assert.ok(viewer.includes('http.request(target, { method, headers: proxyHeaders(headers) }'));
+  // The real upstream Host, body, path and status are exercised over HTTP in
+  // test_viewer_server.mjs rather than tied to an unused nginx config template.
 });

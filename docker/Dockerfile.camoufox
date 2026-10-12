@@ -27,8 +27,16 @@ RUN wget -q "https://github.com/mozilla/geckodriver/releases/download/v${GECKODR
 # In-container Node tooling, without installing a second Chromium/Playwright.
 RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && apt-get install -y nodejs
 
-# /cdp/ carries BiDi WS; /wd/ exposes WebDriver HTTP session management.
-RUN sed -i '/location SUBFOLDER {/i \  location /cdp/ {\n    proxy_pass http://127.0.0.1:9222/;\n    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n    proxy_set_header Host $host;\n    proxy_read_timeout 3600s;\n    proxy_send_timeout 3600s;\n  }\n  location /wd/ {\n    proxy_pass http://127.0.0.1:4444/;\n    proxy_http_version 1.1;\n    proxy_set_header Host $proxy_host;\n    proxy_read_timeout 3600s;\n  }' /defaults/default.conf
+# Dependency-free viewer replaces nginx on port 3000. Preserve the public
+# /wd/ and /cdp/ prefixes in Node while geckodriver remains internal on 4444.
+COPY docker/viewer_server.mjs /docker/viewer_server.mjs
+COPY docker/s6-rc.d/svc-viewer /etc/s6-overlay/s6-rc.d/svc-viewer
+COPY docker/s6-rc.d/user/contents.d/svc-viewer /etc/s6-overlay/s6-rc.d/user/contents.d/svc-viewer
+# Suppress nginx both in the user bundle and in inherited desktop/Selkies
+# dependencies; otherwise s6 still starts it and it competes for port 3000.
+RUN chmod 755 /etc/s6-overlay/s6-rc.d/svc-viewer/run && \
+    rm -f /etc/s6-overlay/s6-rc.d/user/contents.d/svc-nginx \
+          /etc/s6-overlay/s6-rc.d/*/dependencies.d/svc-nginx
 
 # Register a complete s6 longrun service, including the source type file.
 COPY docker/s6-rc.d/svc-camoufox /etc/s6-overlay/s6-rc.d/svc-camoufox
