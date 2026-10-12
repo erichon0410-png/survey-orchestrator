@@ -145,9 +145,18 @@ export function selectSurveyTarget(targets, options = {}) {
   return selectPageTarget(targets, options);
 }
 
+// Module-level persistent BiDi clients per port (one WebSocket for the loop's lifetime)
+const _persistentClients = new Map();
+
 /** Borrow the driver's BiDi client, or attach to an existing session on this port. */
 export async function withBidiSession(port, options = {}, fn) {
-  return withBidiClient(port, { ...options, createSession: options.createSession !== false, persistent: options.persistent !== false }, async bidi => {
+  // Reuse the persistent client if we already have one for this port
+  let bidi = _persistentClients.get(port);
+  if (!bidi) {
+    bidi = await connectBidi(port, { ...options, createSession: true });
+    _persistentClients.set(port, bidi);
+  }
+  try {
     const flatten = (contexts, parent = null) => contexts.flatMap(target => [
       { ...target, id: target.context, type: parent == null ? "page" : "iframe", parent },
       ...flatten(target.children || [], target.context),
@@ -156,7 +165,9 @@ export async function withBidiSession(port, options = {}, fn) {
     if (!target || target.context == null) throw new Error(`No active page target found on port ${port}`);
     const isIframe = target.type === "iframe" || target.parent != null;
     return fn(bidi, target.context, { target, isIframe });
-  });
+  } finally {
+    // Never close the persistent client — it stays open for the loop's lifetime
+  }
 }
 
 /** Compatibility export: legacy callers receive a send adapter backed only by BiDi. */
