@@ -25,6 +25,11 @@ export const BIDI_SESSION_CAPABILITIES = Object.freeze({
   browserName: "firefox",
   pageLoadStrategy: "eager",
   webSocketUrl: true,
+  // Session owners must use the same durable profile as the viewer; geckodriver
+  // otherwise creates /tmp/rust_mozprofile* and ignores the seeded cookies.
+  "moz:firefoxOptions": {
+    args: ["-profile", process.env.FIREFOX_PROFILE || "/config/.config/camoufox-profile"],
+  },
 });
 
 // /wd/ proxies the container's geckodriver HTTP listener on 4444.
