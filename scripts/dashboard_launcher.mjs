@@ -11,7 +11,7 @@ export function isDashboardPage(target) {
     const pathname = parsed.pathname.replace(/\/+$/, "");
 
     if (host.includes("swagbucks.com")) {
-      return pathname === "" || pathname === "/surveys" || pathname === "/dashboard";
+      return pathname === "" || pathname === "/surveys" || pathname === "/dashboard" || pathname === "/g/paid-surveys";
     }
     if (host.includes("surveyjunkie.com")) {
       return pathname === "" || pathname === "/surveys" || pathname === "/dashboard";
