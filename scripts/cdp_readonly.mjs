@@ -179,7 +179,7 @@ export async function connectBidi(port, options = {}) {
           wsUrl = existing.webSocketUrl;
           if (options.adoptSession) ownedSessionId = existing.sessionId;
         }
-        if (!wsUrl && !options.createSession) throw new Error(`BiDi session unavailable for port ${port}; no active geckodriver session`);
+        if (!wsUrl && options.createSession === false) throw new Error(`BiDi session unavailable for port ${port}; no active geckodriver session`);
       }
       if (!wsUrl) {
         const res = await fetchFn(`${webdriverBase(port, options)}/session`, {
