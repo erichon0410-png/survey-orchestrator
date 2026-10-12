@@ -195,6 +195,8 @@ export async function connectBidi(port, options = {}) {
         wsUrl = session.value?.capabilities?.webSocketUrl;
         if (!wsUrl) throw new Error(`BiDi session missing webSocketUrl: ${JSON.stringify(session)}`);
         publishSession(port, { sessionId: ownedSessionId, webSocketUrl: wsUrl }, options);
+        // persistent: keep the geckodriver session alive after WS close (don't delete it)
+        if (options.persistent) ownedSessionId = null;
       }
     }
     // geckodriver returns its container-local address; retain the session path, not its host/port.

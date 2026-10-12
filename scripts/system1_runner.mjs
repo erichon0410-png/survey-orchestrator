@@ -147,7 +147,7 @@ export function selectSurveyTarget(targets, options = {}) {
 
 /** Borrow the driver's BiDi client, or attach to an existing session on this port. */
 export async function withBidiSession(port, options = {}, fn) {
-  return withBidiClient(port, { ...options, createSession: options.createSession !== false }, async bidi => {
+  return withBidiClient(port, { ...options, createSession: options.createSession !== false, persistent: options.persistent !== false }, async bidi => {
     const flatten = (contexts, parent = null) => contexts.flatMap(target => [
       { ...target, id: target.context, type: parent == null ? "page" : "iframe", parent },
       ...flatten(target.children || [], target.context),
