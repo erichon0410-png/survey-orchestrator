@@ -98,6 +98,25 @@ test('concurrent screenshot polling creates exactly one BiDi-enabled session and
   assert.deepEqual(capabilities['moz:firefoxOptions'].args, ['-profile', '/config/test-profile']);
 });
 
+test('viewer-created sessions navigate to a visible page before the first screenshot', async t => {
+  const { url, state } = await fixture(t);
+  assert.equal((await screenshot(url)).response.status, 200);
+  const navigation = state.requests.find(req => req.method === 'POST' && req.url === '/session/session-1/url');
+  assert.ok(navigation, 'new session must navigate away from about:blank');
+  const startPage = JSON.parse(navigation.body).url;
+  assert.ok(startPage.startsWith('data:text/html;charset=utf-8,'), 'startup page must be built in and UTF-8');
+  const html = decodeURIComponent(startPage.slice('data:text/html;charset=utf-8,'.length));
+  assert.match(html, /Camoufox Ready/);
+  assert.match(html, /Browser active — waiting for survey navigation/);
+  assert.match(html, /background:\s*#1a1a2e/);
+  assert.deepEqual(state.requests.map(req => `${req.method} ${req.url}`), [
+    'POST /session', 'POST /session/session-1/url', 'GET /session/session-1/screenshot',
+  ]);
+  await screenshot(url);
+  assert.equal(state.requests.filter(req => req.method === 'POST' && req.url.endsWith('/url')).length, 1,
+    'later screenshots must not reset survey navigation');
+});
+
 test('expired screenshot sessions are recreated once even with concurrent polling', async t => {
   const { url, state } = await fixture(t);
   assert.equal((await screenshot(url)).response.status, 200);
@@ -105,6 +124,12 @@ test('expired screenshot sessions are recreated once even with concurrent pollin
   const shots = await Promise.all([screenshot(url), screenshot(url), screenshot(url)]);
   for (const shot of shots) assert.deepEqual(shot.data, PNG);
   assert.equal(state.creates, 2);
+  const navigations = state.requests.filter(req => req.method === 'POST' && req.url.endsWith('/url'));
+  assert.deepEqual(navigations.map(req => req.url), ['/session/session-1/url', '/session/session-2/url']);
+  assert.equal(navigations[1].body, navigations[0].body, 'replacement session must load the same startup page');
+  const replacementNavigation = state.requests.indexOf(navigations[1]);
+  const replacementScreenshot = state.requests.findIndex(req => req.url === '/session/session-2/screenshot');
+  assert.ok(replacementNavigation < replacementScreenshot, 'replacement must navigate before capture');
 });
 
 test('wd proxy preserves methods, body, query, status, headers and adopts/deletes client sessions', async t => {

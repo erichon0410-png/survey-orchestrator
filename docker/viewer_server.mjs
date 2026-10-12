@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 
+const START_PAGE = 'data:text/html;charset=utf-8,<html><body style="background:%231a1a2e;color:%23eee;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;font-family:sans-serif"><div style="text-align:center"><h1 style="margin:0 0 8px">Camoufox Ready</h1><p style="color:%23888;margin:0">Browser active — waiting for survey navigation</p></div></body></html>';
+
 const HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -99,6 +101,10 @@ export function createViewerServer({
         const value = decodeResponse(created).value;
         if (created.status !== 200 || !value?.sessionId) throw new Error('WebDriver session unavailable');
         sessionId = value.sessionId;
+        await webdriver(`/session/${encodeURIComponent(sessionId)}/url`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: START_PAGE }),
+        });
       }
       // /wd is the public proxy prefix, not a native geckodriver route.
       const response = await webdriver(`/session/${encodeURIComponent(sessionId)}/screenshot`);
