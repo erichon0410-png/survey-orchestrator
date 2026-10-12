@@ -1,6 +1,8 @@
 // scripts/vision_grounder.mjs — Vocaela-500M Vision Grounder Client
-// Captures CDP screenshots and queries the llama.cpp server for spatial grounding.
+// Captures BiDi screenshots and queries the llama.cpp server for spatial grounding.
 // Pure grounder: receives instruction from Laya, returns coordinates only.
+
+import { withBidiSession } from "./system1_runner.mjs";
 
 const VISION_HOST = process.env.VISION_HOST || "127.0.0.1";
 const VISION_PORT = parseInt(process.env.VISION_PORT || "8081", 10);
@@ -95,22 +97,27 @@ export async function vocaelaGround({ screenshot, instruction, host = VISION_HOS
 }
 
 /**
- * Capture a full-page screenshot via CDP and send to Vocaela.
+ * Capture the active browsing context via BiDi and send its PNG to Vocaela.
+ * options includes instruction, vision host/port/timeout, and session selection.
  */
-export async function captureAndGround(send, instruction) {
+export async function captureAndGround(port, options = {}) {
+  if (typeof options === "string") options = { instruction: options };
+  const { instruction } = options;
   try {
-    const shot = await send("Page.captureScreenshot", { format: "png" });
-    const buffer = Buffer.from(shot?.data || "", "base64");
-    if (buffer.length === 0) {
-      console.error("[vision] Screenshot captured but empty buffer");
-      return null;
-    }
-    console.error(`[vision] Screenshot captured: ${buffer.length} bytes, instruction: "${instruction.slice(0, 80)}"`);
-    const result = await vocaelaGround({ screenshot: buffer, instruction });
-    if (!result) {
-      console.error("[vision] vocaelaGround returned null");
-    }
-    return result;
+    return await withBidiSession(port, options, async (bidi, context) => {
+      const screenshot = await bidi.screenshot(context);
+      const buffer = Buffer.from(screenshot || "", "base64");
+      if (buffer.length === 0) {
+        console.error("[vision] Screenshot captured but empty buffer");
+        return null;
+      }
+      console.error(`[vision] Screenshot captured: ${buffer.length} bytes, instruction: "${instruction.slice(0, 80)}"`);
+      const result = await vocaelaGround({ ...options, screenshot: buffer, instruction });
+      if (!result) {
+        console.error("[vision] vocaelaGround returned null");
+      }
+      return result;
+    });
   } catch (err) {
     console.error(`[vision] captureAndGround error: ${err.message || String(err)}`);
     return null;

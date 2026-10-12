@@ -1,26 +1,32 @@
-// scripts/mouse_helper.mjs — Trusted CDP mouse simulation helper
+// scripts/mouse_helper.mjs — Trusted BiDi mouse simulation helper
 //
-// Dispatches authentic physical-like mouse events (isTrusted: true) via Chrome
-// DevTools Protocol Input.dispatchMouseEvent.
+// Dispatches physical-like pointer actions via WebDriver BiDi.
+// Accepts a port or BidiClient (options.context); legacy injected send functions
+// retain their existing call shape through browserActions.
+
+import { withBidiSession } from "./system1_runner.mjs";
+import { browserActions } from "./bidi_control.mjs";
 
 export async function dispatchMouseClick(send, target, options = {}) {
+  if (typeof send === "number" || (typeof send !== "function" && options.context == null)) {
+    const port = typeof send === "number" ? send : undefined;
+    const sessionOptions = typeof send === "number" ? options : { ...options, bidi: send };
+    return withBidiSession(port, sessionOptions, (bidi, context) =>
+      dispatchMouseClick(bidi, target, { ...options, context }));
+  }
+  const actions = browserActions(send, options.context);
   const lastPos = options.lastPos || { x: 100, y: 100 };
   const holdMs = options.holdMs ?? (60 + Math.floor(Math.random() * 50));
   let x, y;
 
   if (typeof target === "string") {
-    const res = await send("Runtime.evaluate", {
-      expression: `(() => {
+    const info = await actions.evaluate(`(() => {
         const el = document.querySelector(${JSON.stringify(target)});
         if (!el) return null;
         el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
         const r = el.getBoundingClientRect();
         return { x: r.left, y: r.top, w: r.width, h: r.height, tag: el.tagName, text: el.innerText ? el.innerText.slice(0, 50) : "" };
-      })()`,
-      returnByValue: true
-    });
-
-    const info = res?.result?.value;
+      })()`);
     if (!info) {
       throw new Error(`Element not found for selector: ${target}`);
     }
@@ -44,21 +50,21 @@ export async function dispatchMouseClick(send, target, options = {}) {
   // 1. Intermediate trajectory step (human-like motion)
   const midX = Math.round((lastPos.x + x) / 2 + (Math.random() * 6 - 3));
   const midY = Math.round((lastPos.y + y) / 2 + (Math.random() * 6 - 3));
-  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: midX, y: midY });
+  await actions.move(midX, midY);
   await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 15)));
 
   // 2. Target hover
-  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  await actions.move(x, y);
   await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 20)));
 
   // 3. Mouse press (down)
-  await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+  await actions.press({ x, y, button: 0, clickCount: 1 });
 
   // 4. Human hold delay (default 60-110ms)
   await new Promise((r) => setTimeout(r, holdMs));
 
   // 5. Mouse release (up)
-  await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+  await actions.release({ x, y, button: 0, clickCount: 1 });
 
   return { ok: true, x, y };
 }

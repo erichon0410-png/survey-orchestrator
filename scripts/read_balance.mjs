@@ -1,9 +1,8 @@
-import { withCDPSession } from "./system1_runner.mjs";
+import { withBidiSession } from "./system1_runner.mjs";
 
 export async function readSwagbucksBalance(port = 3014) {
-  return await withCDPSession(port, { match: "swagbucks" }, async (send) => {
-    const res = await send("Runtime.evaluate", {
-      expression: `(() => {
+  return await withBidiSession(port, { match: "swagbucks" }, async (bidi, context) => {
+    const res = await bidi.evaluate(String.raw`(() => {
         const selList = [
           ".toggler_balanceNumber__2bB8k",
           ".toggler_balanceNumber__Wb1N_",
@@ -30,10 +29,8 @@ export async function readSwagbucksBalance(port = 3014) {
           }
         }
         return null;
-      })()`,
-      returnByValue: true,
-    });
-    return res?.result?.value || null;
+      })()`, context);
+    return res || null;
   });
 }
 
