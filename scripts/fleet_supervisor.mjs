@@ -13,7 +13,7 @@
 // the hold clears and deployment resumes automatically.
 //
 // Before the deploy loop, each tick runs a bounded auto-fix pass
-// (scripts/auto_fixer.mjs): container-down / CDP-offline / driver-dead detection with
+// (scripts/auto_fixer.mjs): container-down / BiDi-offline / driver-dead detection with
 // idempotent runtime remediation, attempt caps, backoff cooldowns, and fail-closed
 // reports/inbox/<PORT>_autofix_failed.json markers. Fail-closed ports are skipped by
 // the deploy loop so they do not burn restart budget. The auto-fixer writes only
@@ -58,8 +58,19 @@ const ACTIVE_PORTS = new Set(selectSupervisorPorts());
 export const FLEET = rawFleet.filter((f) => ACTIVE_PORTS.has(f.port));
 
 export async function checkBidiReadiness(port, options = {}) {
-  try { const status = await checkWebDriverStatus(port, { timeoutMs: 3000, ...options }); return { ok: true, status }; }
-  catch (error) { return { ok: false, error: String(error?.message || error) }; }
+  try {
+    const probe = { timeoutMs: 3000, ...options, createSession: false, adoptSession: false, ownedSessionId: null };
+    const status = await checkWebDriverStatus(port, probe);
+    // Cold geckodriver is ready for deployment; probing must not launch a browser.
+    if (status.ready) return { ok: true, status };
+    // A busy HTTP listener alone does not prove that Camoufox's socket is alive.
+    // Discover/reuse the session, perform a read-only round trip, close only our socket.
+    await withBidiClient(port, { ...probe, status }, async bidi => {
+      const response = await bidi.bidi("browsingContext.getTree", {}, probe.timeoutMs);
+      if (!Array.isArray(response?.result?.contexts)) throw new Error("Invalid BiDi browsing context response");
+    });
+    return { ok: true, status };
+  } catch (error) { return { ok: false, error: String(error?.message || error) }; }
 }
 function camoufoxService(container) {
   const item = rawFleet.find(f => f.container === container);
@@ -141,7 +152,7 @@ export function publishSupervisorEvent(event, message, detail = null) {
   }
 }
 
-// Bounded runtime self-heal (scripts/auto_fixer.mjs): container-down / CDP-offline /
+// Bounded runtime self-heal (scripts/auto_fixer.mjs): container-down / BiDi-offline /
 // driver-dead detection with idempotent remediation, attempt caps, backoff cooldowns,
 // and fail-closed markers. Writes only reports/ and logs/ — never core source files.
 const autoFixer = createAutoFixer({
@@ -773,8 +784,8 @@ export async function tick(options = {}) {
     // Check for agents stuck on authentication screens — terminate after 30 minutes
     checkAuthTimeouts(psLines);
 
-    // Bounded auto-fix pass: detect container-down / CDP-offline / driver-dead ports and
-    // apply idempotent runtime remediation (docker start, chromium relaunch, agent redeploy).
+    // Bounded auto-fix pass: detect container-down / BiDi-offline / driver-dead ports and
+    // apply idempotent runtime remediation (docker start, Camoufox service restart, agent redeploy).
     // Fail-closed ports (attempt cap exhausted, in backoff) are skipped by the deploy loop.
     let fixBlocked = new Set();
     try {

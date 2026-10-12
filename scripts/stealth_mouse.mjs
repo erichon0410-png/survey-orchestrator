@@ -3,6 +3,8 @@
 // Implements human-like cubic Bézier mouse movement, micro-tremor jitter,
 // and in-page visual cursor overlay rendering (like Codex Desktop app).
 
+import { browserActions } from "./bidi_control.mjs";
+
 /**
  * Calculates a point along a cubic Bézier curve at parameter t [0, 1].
  */
@@ -105,7 +107,7 @@ export function generateBezierTrajectory(p0, p1, options = {}) {
 
 /**
  * Returns a callable preload function for the cursor overlay and navigator overrides.
- * CDP callers must invoke it; BiDi invokes it on each new document.
+ * BiDi invokes it on each new document; immediate injection invokes it explicitly.
  */
 export function getVirtualCursorScript() {
   return `() => {
@@ -206,33 +208,24 @@ export async function stealthBezierDispatchBidi(bidi, context, targetCoords) {
 /**
  * Injects the #codex-virtual-cursor overlay and webdriver overrides into the page.
  */
-export async function injectVirtualCursor(send) {
-  // CDP evaluates source directly, unlike BiDi's callable preload function.
-  const fullScript = `(${getVirtualCursorScript()})()`;
-
-  try {
-    await send("Page.addScriptToEvaluateOnNewDocument", { source: fullScript });
-  } catch {}
-
-  try {
-    await send("Runtime.evaluate", { expression: fullScript, returnByValue: false });
-  } catch {}
+export async function injectVirtualCursor(client, options = {}) {
+  const browser = browserActions(client, options.context);
+  const fn = getVirtualCursorScript();
+  try { await browser.preload(fn); } catch {}
+  try { await browser.evaluate(`(${fn})()`); } catch {}
 }
 
 /**
  * Moves cursor smoothly along a Bézier trajectory to target {x, y}.
  */
-export async function stealthMove(send, targetPos, options = {}) {
+export async function stealthMove(client, targetPos, options = {}) {
+  const browser = browserActions(client, options.context);
   const startPos = options.lastPos || currentCursorPos;
   const trajectory = generateBezierTrajectory(startPos, targetPos, options);
 
   for (let i = 0; i < trajectory.length; i++) {
     const pt = trajectory[i];
-    await send("Input.dispatchMouseEvent", {
-      type: "mouseMoved",
-      x: pt.x,
-      y: pt.y,
-    });
+    await browser.move(pt.x, pt.y);
     const delay = options.stepDelayMs !== undefined ? options.stepDelayMs : pt.delayMs;
     if (delay > 0) {
       await new Promise(r => setTimeout(r, delay));
@@ -246,8 +239,9 @@ export async function stealthMove(send, targetPos, options = {}) {
 /**
  * Executes a full human-like click with Bézier trajectory, hover dwell, hold, and settle.
  */
-export async function stealthClick(send, target, options = {}) {
-  try { await send("Page.bringToFront"); } catch {}
+export async function stealthClick(client, target, options = {}) {
+  const browser = browserActions(client, options.context);
+  try { await browser.activate(); } catch {}
   let targetBox;
 
   const targetSelector = typeof target === "string" ? target : (target?.selector || null);
@@ -257,8 +251,7 @@ export async function stealthClick(send, target, options = {}) {
 
   if (targetSelector || targetLabel || (targetX !== null && targetY !== null && typeof target === "object")) {
     try {
-      const res = await send("Runtime.evaluate", {
-        expression: `(() => {
+      const info = await browser.evaluate(`(() => {
           let el = null;
           const sel = ${JSON.stringify(targetSelector)};
           const lbl = ${JSON.stringify(targetLabel)};
@@ -336,11 +329,7 @@ export async function stealthClick(send, target, options = {}) {
             };
           }
           return null;
-        })()`,
-        returnByValue: true,
-      });
-
-      const info = res?.result?.value;
+        })()`);
       if (info && typeof info.x === "number" && typeof info.y === "number") {
         if (info.w === 0 && info.h === 0) {
           throw new Error(`Element has 0 dimensions: ${targetSelector || targetLabel || "target"}`);
@@ -370,12 +359,11 @@ export async function stealthClick(send, target, options = {}) {
 
   const destPt = calculateJitter(targetBox, options.jitterFactor ?? 0.4);
 
-  // For OOPIF (iframe) targets, Chrome does not route Input.dispatchMouseEvent.
-  // Perform in-page click with React synthetic event fallback.
-  if (options.isIframe) {
+  // Retain the injected-send iframe fallback for compatibility only. BiDi routes
+  // trusted pointer actions to the selected browsing context, including frames.
+  if (options.isIframe && browser.legacy) {
     const sel = typeof target === "string" ? target : target?.selector;
-    return await send("Runtime.evaluate", {
-      expression: `(() => {
+    return await browser.evaluate(`(() => {
         let el = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : `null`};
         if (!el && ${JSON.stringify(destPt.x)} > 0) {
           el = document.elementFromPoint(${destPt.x}, ${destPt.y});
@@ -393,13 +381,11 @@ export async function stealthClick(send, target, options = {}) {
           return { clicked: true, tag: el.tagName };
         }
         return { clicked: false };
-      })()`,
-      returnByValue: true,
-    });
+      })()`, true, true);
   }
 
   // 1. Move along Bézier trajectory
-  await stealthMove(send, destPt, options);
+  await stealthMove(client, destPt, options);
 
   // 2. Pre-click hover dwell
   const dwellMs = options.dwellMs ?? (35 + Math.floor(Math.random() * 30));
@@ -407,75 +393,23 @@ export async function stealthClick(send, target, options = {}) {
     await new Promise(r => setTimeout(r, dwellMs));
   }
 
-  // 3. Mouse press (down)
-  await send("Input.dispatchMouseEvent", {
-    type: "mousePressed",
-    x: destPt.x,
-    y: destPt.y,
-    button: options.button || "left",
-    clickCount: options.clickCount || 1,
-  });
-
-  // 4. Button hold duration (30-45ms)
+  const button = typeof options.button === "number" ? options.button
+    : ({ left: 0, middle: 1, right: 2 }[options.button || "left"] ?? 0);
+  const position = { ...destPt, button, clickCount: options.clickCount || 1 };
   const holdMs = options.holdMs ?? (30 + Math.floor(Math.random() * 15));
-  if (holdMs > 0) {
-    await new Promise(r => setTimeout(r, holdMs));
+  const clickRepetitions = browser.legacy ? 1 : position.clickCount;
+  for (let click = 0; click < clickRepetitions; click += 1) {
+    // 3. Mouse press (down). Separate BiDi actions preserve the actual hold time.
+    await browser.press(position);
+
+    // 4. Button hold duration (30-45ms)
+    if (holdMs > 0) {
+      await new Promise(r => setTimeout(r, holdMs));
+    }
+
+    // 5. Mouse release (up)
+    await browser.release(position);
   }
-
-  // 5. Mouse release (up)
-  await send("Input.dispatchMouseEvent", {
-    type: "mouseReleased",
-    x: destPt.x,
-    y: destPt.y,
-    button: options.button || "left",
-    clickCount: options.clickCount || 1,
-  });
-
-  // 5.5 In-DOM event dispatch guarantee (ensures Docker/headless Chrome toggles inputs)
-  try {
-    const sel = typeof target === "string" ? target : target?.selector;
-    await send("Runtime.evaluate", {
-      expression: `(() => {
-        let el = null;
-        const selStr = ${JSON.stringify(sel || "")};
-        if (selStr) {
-          try { el = document.querySelector(selStr); } catch {}
-          if (!el && selStr.startsWith(".")) {
-            try { el = document.querySelector("." + selStr.replace(/^\./, "").trim().split(/\\s+/).join(".")); } catch {}
-          }
-        }
-        if (!el && ${destPt.x} > 0 && ${destPt.y} > 0) {
-          el = document.elementFromPoint(${destPt.x}, ${destPt.y});
-        }
-        if (el) {
-          if (el.disabled) {
-            el.disabled = false;
-            el.removeAttribute('disabled');
-          }
-          const k = Object.keys(el).find(x => x.startsWith('__reactProps') || x.startsWith('__reactEventHandlers'));
-          if (k && el[k] && typeof el[k].onClick === 'function') {
-            try { el[k].onClick({ target: el, currentTarget: el, persist: () => {}, preventDefault: () => {}, stopPropagation: () => {} }); } catch {}
-          }
-          if (typeof el.click === 'function') {
-            el.click();
-          }
-          if (el.tagName === 'INPUT' && (el.type === 'radio' || el.type === 'checkbox')) {
-            const parentLabel = el.closest('label') || (el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
-            if (parentLabel && typeof parentLabel.click === 'function') {
-              parentLabel.click();
-            } else {
-              const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "checked")?.set;
-              if (nativeSetter) nativeSetter.call(el, true);
-              else el.checked = true;
-              el.dispatchEvent(new Event('input', { bubbles: true }));
-              el.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-          }
-        }
-      })()`,
-      returnByValue: false,
-    });
-  } catch {}
 
   // 6. Post-click settle (25-40ms)
   const settleMs = options.settleMs ?? (25 + Math.floor(Math.random() * 15));
@@ -485,4 +419,3 @@ export async function stealthClick(send, target, options = {}) {
 
   return { ok: true, x: destPt.x, y: destPt.y };
 }
-

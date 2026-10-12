@@ -48,9 +48,45 @@ function decodeScriptResult(result) {
   return decodeRemoteValue(result?.type === 'success' ? result.result : result);
 }
 
+/** Bound browser actions. Function-valued send is supported only for legacy callers/tests.
+ * Native callers never emit CDP commands or expose the underlying WebSocket.
+ */
+export function browserActions(client, context) {
+  const legacy = typeof client === 'function';
+  const buttonName = button => ['left', 'middle', 'right'][button] || 'left';
+  const pointer = (type, position) => legacy
+    ? client('Input.dispatchMouseEvent', {
+      type: type === 'pointerDown' ? 'mousePressed' : 'mouseReleased',
+      x: position.x, y: position.y, button: buttonName(position.button),
+      clickCount: position.clickCount || 1,
+    })
+    : client.bidi('input.performActions', {
+      context, actions: [{ id: 'p', type: 'pointer', actions: [{ type, button: position.button }] }],
+    });
+  return {
+    legacy,
+    async evaluate(expression, awaitPromise = true, preserveLegacyEnvelope = false) {
+      if (!legacy) return client.evaluate(expression, context, awaitPromise);
+      const response = await client('Runtime.evaluate', { expression, returnByValue: true, awaitPromise });
+      if (response?.exceptionDetails) {
+        throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text || JSON.stringify(response.exceptionDetails));
+      }
+      return preserveLegacyEnvelope ? response : response?.result?.value;
+    },
+    activate: () => legacy ? client('Page.bringToFront') : client.bidi('browsingContext.activate', { context }),
+    preload: fn => legacy
+      ? client('Page.addScriptToEvaluateOnNewDocument', { source: `(${fn})()` })
+      : client.bidi('script.addPreloadScript', { functionDeclaration: fn, contexts: [context] }),
+    move: (x, y) => legacy ? client('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }) : client.pointerMove(x, y, context),
+    press: position => pointer('pointerDown', position),
+    release: position => pointer('pointerUp', position),
+  };
+}
+
 export class BidiClient {
-  constructor({ wsUrl, _transport } = {}) {
+  constructor({ wsUrl, _transport, timeoutMs = 15_000 } = {}) {
     this.wsUrl = wsUrl;
+    this._handshakeTimeoutMs = timeoutMs;
     this._transport = _transport ?? null;
     this._id = 1;
     this._pending = new Map();
@@ -115,7 +151,7 @@ export class BidiClient {
     this._connecting = connected;
     try {
       if (!this._ws) {
-        this._attachTransport(new WebSocket(this.wsUrl, { handshakeTimeout: 15_000 }));
+        this._attachTransport(new WebSocket(this.wsUrl, { handshakeTimeout: this._handshakeTimeoutMs }));
       }
       // A supplied send/on/close-only transport is already open. Real WebSockets
       // expose readyState, so their open event is awaited before sending.
