@@ -206,7 +206,7 @@ export async function connectBidi(port, options = {}) {
     if (!/^wss?:$/.test(returned.protocol)) throw new Error("BiDi WebSocket URL must use ws or wss");
     const socketPath = returned.pathname.replace(/^\/cdp(?=\/)/, "");
     wsUrl = `${returned.protocol}//${host}:${port}/cdp${socketPath}${returned.search}`;
-    bidi = (options.clientFactory || (config => new BidiClient(config)))({ wsUrl });
+    bidi = (options.clientFactory || (config => new BidiClient(config)))({ wsUrl, timeoutMs });
     const closeTransport = bidi.close.bind(bidi);
     let closePromise;
     bidi.close = () => closePromise ||= (async () => {

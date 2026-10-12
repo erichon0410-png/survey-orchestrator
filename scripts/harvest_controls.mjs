@@ -1,8 +1,10 @@
 // scripts/harvest_controls.mjs — System 1 Fast Control Harvester
 //
 // In-page atomic control harvesting inspired by jev-ultrafast/snapshot.js.
-// Extracts visible, actionable controls (<1,200 tokens) via a single CDP Runtime.evaluate
+// Extracts visible, actionable controls (<1,200 tokens) via a single BiDi script.evaluate
 // call instead of serializing the full 25k-token accessibility tree.
+
+import { browserActions } from "./bidi_control.mjs";
 
 /**
  * Returns a standalone JavaScript snippet that extracts actionable visible controls
@@ -403,9 +405,10 @@ export function formatControlsTable(controls) {
 }
 
 /**
- * Harvests visible, actionable controls in the active browser page via CDP Runtime.evaluate.
+ * Harvests visible, actionable controls in the selected browsing context.
  *
- * @param {Function} send - CDP send function (method, params)
+ * @param {Object|Function} client - BidiClient or legacy injected send function
+ * @param {Object} options - BiDi context binding
  * @returns {Promise<{
  *   question: string,
  *   controls: Array,
@@ -417,19 +420,14 @@ export function formatControlsTable(controls) {
  *   table: string
  * }>}
  */
-export async function harvestControls(send) {
-  const script = getHarvestScript();
-  const res = await send("Runtime.evaluate", {
-    expression: script,
-    returnByValue: true,
-  });
-
-  if (res?.exceptionDetails) {
-    const detail = res.exceptionDetails.exception?.description || res.exceptionDetails.text || JSON.stringify(res.exceptionDetails);
-    throw new Error(`harvestControls evaluation failed: ${detail}`);
+export async function harvestControls(client, options = {}) {
+  let raw;
+  try {
+    raw = await browserActions(client, options.context).evaluate(getHarvestScript());
+  } catch (error) {
+    if (typeof client !== "function") throw error;
+    throw new Error(`harvestControls evaluation failed: ${error.message || error}`);
   }
-
-  const raw = res?.result?.value;
   const controls = Array.isArray(raw) ? raw : (raw?.controls || []);
   const question = typeof raw?.question === "string" ? raw.question : "";
   const isRealButton = (c) => c && (c.role === "button" || c.tag === "button" || (c.tag === "input" && (c.type === "submit" || c.type === "button")));

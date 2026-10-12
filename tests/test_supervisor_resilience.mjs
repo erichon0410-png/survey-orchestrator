@@ -3,6 +3,8 @@ import assert from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -129,6 +131,17 @@ console.log("\n[Test 3] Supervisor standby on terminal fleet...");
   // Verify standby execution does not exit process
   let exitCalled = false;
   const originalExit = process.exit;
+  const originalFetch = globalThis.fetch;
+  const originals = Object.fromEntries(['execSync', 'execFileSync', 'spawn'].map(key => [key, childProcess[key]]));
+  // tick also runs the auto-fixer and graph builder; neither may touch the live fleet.
+  childProcess.execSync = command => {
+    if (command === "ps -eo pid,args") return "";
+    if (command.startsWith("docker inspect ")) return "false";
+    throw new Error(`External command blocked in unit test: ${command}`);
+  };
+  childProcess.execFileSync = childProcess.spawn = () => { throw new Error("External process blocked in unit test"); };
+  globalThis.fetch = async () => { throw new Error("External HTTP blocked in unit test"); };
+  syncBuiltinESMExports();
   process.exit = (code) => {
     exitCalled = true;
   };
@@ -141,8 +154,12 @@ console.log("\n[Test 3] Supervisor standby on terminal fleet...");
     await tick({ standbyDelayMs: 10, now: Date.now() });
 
     assert.strictEqual(exitCalled, false, "Supervisor tick must NOT call process.exit when all ports are terminal");
+    assert.strictEqual(standbyActive, true, "Offline tick must actually reach standby, not silently catch an earlier failure");
   } finally {
     process.exit = originalExit;
+    globalThis.fetch = originalFetch;
+    Object.assign(childProcess, originals);
+    syncBuiltinESMExports();
     targetPorts.clear();
   }
 

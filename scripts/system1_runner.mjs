@@ -11,19 +11,14 @@ import { getPacingSchedule, sleep, enforcePageDwell } from "./human_pacer.mjs";
 import { stealthClick, getVirtualCursorScript } from "./stealth_mouse.mjs";
 import { selectPageTarget, withBidiClient, createBidiSend } from "./cdp_readonly.mjs";
 import { isRewardPortalHost } from "./platform_lock.mjs";
+import { browserActions } from "./bidi_control.mjs";
 
 // Legacy injected send functions remain supported for existing callers and unit fixtures.
 // Real browser sessions always use BidiClient; no CDP socket is opened here.
 function asBidi(client) {
   if (typeof client !== "function") return client;
   return {
-    async evaluate(expression) {
-      const response = await client("Runtime.evaluate", { expression, returnByValue: true });
-      if (response?.exceptionDetails) {
-        throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text || JSON.stringify(response.exceptionDetails));
-      }
-      return response?.result?.value;
-    },
+    evaluate: (expression, context) => browserActions(client, context).evaluate(expression),
   };
 }
 
@@ -173,8 +168,7 @@ export async function withCDPSession(port, options = {}, fn) {
 export async function clickAndVerifyControl(client, ctrl, options = {}) {
   const bidi = asBidi(client);
   const context = options.context;
-  const send = typeof client === "function" ? client : createBidiSend(bidi, context);
-  await stealthClick(send, ctrl, { ...options, isIframe: options.isIframe });
+  await stealthClick(client, ctrl, options);
   if (ctrl && (ctrl.role === "checkbox" || ctrl.role === "radio" || ctrl.type === "checkbox" || ctrl.type === "radio" || ctrl.tag === "div" || ctrl.role === "button" || ctrl.role === "option")) {
     try {
       const verifyRes = await bidi.evaluate(`(() => {
@@ -230,16 +224,13 @@ export async function clickAndVerifyControl(client, ctrl, options = {}) {
 async function runFastPath(client, options = {}) {
   const bidi = asBidi(client);
   const context = options.context;
-  // harvestControls and stealthClick retain their legacy signatures; this adapter
-  // translates their evaluate/move/click calls to BidiClient methods, never CDP.
-  const send = typeof client === "function" ? client : createBidiSend(bidi, context);
   const persona = options.persona || MEI_LIN_CHEN_PERSONA;
   const sleepFn = options.sleepFn || sleep;
 
   // 1. Harvest in-page controls
   let harvested;
   try {
-    harvested = await harvestControls(send);
+    harvested = await harvestControls(client, { context });
   } catch (err) {
     return {
       handled: false,
@@ -357,7 +348,7 @@ async function runFastPath(client, options = {}) {
     // Re-harvest to verify ALL groups are now answered before submitting.
     let postHarvest = null;
     try {
-      postHarvest = await harvestControls(send);
+      postHarvest = await harvestControls(client, { context });
     } catch (e) {
       console.log(`[fastpath] Post-action re-harvest failed: ${e.message}`);
     }
@@ -386,7 +377,7 @@ async function runFastPath(client, options = {}) {
       for (const cb of consentCbs) {
         if (!cb.checked) {
           await sleepFn(400);
-          await stealthClick(send, cb, { ...options, isIframe: options.isIframe });
+          await stealthClick(client, cb, { ...options, isIframe: options.isIframe });
           totalPacedMs += 400;
         }
       }
@@ -396,7 +387,7 @@ async function runFastPath(client, options = {}) {
     let nextButton = postHarvest?.nextButton || harvested.nextButton;
     if (!nextButton && options.allowSubmit !== false) {
       try {
-        const refreshed = await harvestControls(send);
+        const refreshed = await harvestControls(client, { context });
         if (refreshed?.nextButton) nextButton = refreshed.nextButton;
       } catch {}
     }
@@ -408,7 +399,7 @@ async function runFastPath(client, options = {}) {
       const preSubmitDwell = 1500 + Math.floor(Math.random() * 1000);
       await sleepFn(preSubmitDwell);
       totalPacedMs += preSubmitDwell;
-      await stealthClick(send, nextButton, { ...options, isIframe: options.isIframe });
+      await stealthClick(client, nextButton, { ...options, isIframe: options.isIframe });
       nextClicked = true;
     }
 
@@ -452,7 +443,7 @@ async function runFastPath(client, options = {}) {
       if (!ig.allow) return { handled: false, reason: ig.reason, scan: ig.scan };
       const interstitialDwell = 2000 + Math.floor(Math.random() * 2000);
       await sleepFn(interstitialDwell);
-      await stealthClick(send, nextBtn, { ...options, isIframe: options.isIframe });
+      await stealthClick(client, nextBtn, { ...options, isIframe: options.isIframe });
       return {
         handled: true,
         action: "interstitial_advance",
@@ -578,7 +569,7 @@ async function runFastPath(client, options = {}) {
   let nextButton = harvested.nextButton;
   if ((!nextButton || nextButton.disabled) && options.allowSubmit !== false) {
     try {
-      const refreshed = await harvestControls(send);
+      const refreshed = await harvestControls(client, { context });
       if (refreshed?.nextButton && !refreshed.nextButton.disabled) {
         nextButton = refreshed.nextButton;
       }
@@ -593,7 +584,7 @@ async function runFastPath(client, options = {}) {
     const sg = await guardNextClick(bidi, { context });
     if (!sg.allow) return { handled: false, reason: sg.reason, scan: sg.scan };
     console.log(`[fastpath] Clicking next button: "${nextButton.label}"`);
-    await stealthClick(send, nextButton, { ...options, isIframe: options.isIframe });
+    await stealthClick(client, nextButton, { ...options, isIframe: options.isIframe });
     nextClicked = true;
   }
 

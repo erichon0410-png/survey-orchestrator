@@ -49,7 +49,7 @@ import { fileURLToPath } from "node:url";
 import { createEventPublisher } from "./observability_hub.mjs";
 import { normalizeCodexLine } from "./fleet_events.mjs";
 import { tryExecuteFastPath } from "./system1_runner.mjs";
-import { bootstrapBidiSession, connectBidi, withBidiClient, bidiPageTargets, closeBidiTab, isPageContext, createBidiSend } from "./cdp_readonly.mjs";
+import { bootstrapBidiSession, connectBidi, withBidiClient, bidiPageTargets, closeBidiTab, isPageContext } from "./cdp_readonly.mjs";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { stealthBezierDispatchBidi } from "./stealth_mouse.mjs";
@@ -770,12 +770,12 @@ export async function attemptFastPath(port, options = {}) {
         if (!target) return { handled: false, reason: "no_active_questionnaire" };
         return runner(port, {
           ...options,
-          // Injecting send must not disable the standalone runner's default neural fallback.
+          // Preserve the standalone runner's default neural fallback on the borrowed client.
           useNeuralLaya: options.useNeuralLaya ?? (
             options.fetchFn != null || process.env.SURVEY_NEURAL_LAYA === "1" ||
             process.env.ENABLE_NEURAL_LAYA === "true" || process.env.SURVEY_NEURAL_LAYA !== "0"
           ),
-          send: createBidiSend(bidi, target.context), isIframe: false,
+          bidi, context: target.context, isIframe: false,
         });
       });
 

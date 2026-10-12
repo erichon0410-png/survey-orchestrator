@@ -5,6 +5,8 @@ import assert from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -227,7 +229,20 @@ console.log("\n[Test 6] stopFleet and getFleetStatus CLI helpers...");
   const stopRes = await stopFleet({ timeoutMs: 500, stopContainers: false });
   assert.strictEqual(stopRes.ok, true);
 
-  const status = await getFleetStatus();
+  // Status must also be offline: the real inspector can connect to live canaries.
+  const originalExecSync = childProcess.execSync;
+  childProcess.execSync = command => {
+    if (command === "ps -eo pid,args") return "";
+    if (command.startsWith("docker inspect ")) return "false";
+    throw new Error(`Unexpected external command in unit test: ${command}`);
+  };
+  syncBuiltinESMExports();
+  let status;
+  try { status = await getFleetStatus(); }
+  finally {
+    childProcess.execSync = originalExecSync;
+    syncBuiltinESMExports();
+  }
   assert.strictEqual(typeof status.ts, "string");
   assert.strictEqual(Array.isArray(status.ports), true);
   assert.strictEqual(status.ports.length, 5);
