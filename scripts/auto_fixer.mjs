@@ -1,25 +1,25 @@
 #!/usr/bin/env node
-// scripts/auto_fixer.mjs — bounded runtime self-heal for fleet ports (Node ESM, stdlib only).
+// scripts/auto_fixer.mjs — bounded runtime self-heal for fleet ports (Node ESM, BiDi).
 //
 // The supervisor calls tick(psLines) once per poll. For each FLEET port the fixer
 // detects one of four states and applies a bounded, idempotent remediation ladder:
 //
 //   healthy        -> do nothing
-//   container_down -> docker start <container>  -> wait for CDP
-//   cdp_offline    -> relaunch chromium in-container -> wait for CDP
-//   driver_dead    -> redeploy the agent (container + CDP already verified up)
+//   container_down -> docker start <container>  -> wait for WebDriver
+//   cdp_offline    -> service-managed browser; wait for WebDriver
+//   driver_dead    -> redeploy the agent (container + WebDriver already verified up)
 //   target_reached -> steady state: a valid target-reached marker exists and no
 //                     driver process is expected (the driver exits cleanly by
 //                     design); treated as healthy, never redeployed
 //
-// After CDP is confirmed up, a dead driver is redeployed as part of the same repair.
+// After WebDriver is confirmed up, a dead driver is redeployed as part of the same repair.
 //
 // Boundaries (fail-closed):
 //   - at most maxAttempts failed repairs per port within cooldownMs; on exhaustion a
 //     fail-closed marker reports/inbox/<port>_autofix_failed.json is written and no
 //     further attempts are made until resume_at elapses (backoff). The stale marker
 //     is reconciled (deleted) when the port is healthy or the cooldown expires.
-//   - CDP waits are bounded: one initial probe plus cdpWaitMs/cdpPollMs polls.
+//   - WebDriver waits are bounded (legacy cdpWaitMs/cdpPollMs options): one initial probe plus bounded polls.
 //   - writes go ONLY to reports/ (marker) and logs/ (JSON-line log). Core source
 //     files (scripts/, config/, *.mjs, *.sh, *.yaml) are NEVER written by this module.
 //
@@ -29,6 +29,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
+import { withBidiSession } from "./system1_runner.mjs";
+import { checkWebDriverStatus } from "./cdp_readonly.mjs";
+import { decodeRemoteValue } from "./bidi_control.mjs";
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
@@ -225,78 +228,16 @@ export function getStallModalScript() {
   })()`;
 }
 
-// Bounded CDP WebSocket evaluation fallback when cdpEvaluate is not injected.
-async function cdpEvaluateOverWebSocket(port, host = "127.0.0.1", script, timeoutMs = 5000) {
+// Bounded native BiDi evaluation fallback when the legacy cdpEvaluate hook is absent.
+async function bidiEvaluate(port, script, timeoutMs = 5000, options = {}) {
   try {
-    const ac = new AbortController();
-    const to = setTimeout(() => ac.abort(), timeoutMs);
-    const res = await fetch(`http://${host}:${port}/cdp/json`, { signal: ac.signal });
-    clearTimeout(to);
-    if (!res.ok) return { detected: false };
-    const list = await res.json();
-    if (!Array.isArray(list) || list.length === 0) return { detected: false };
-
-    const target = list.find((t) => t && t.type === "page" && /^https?:\/\//i.test(String(t.url))) ||
-                   list.find((t) => t && t.type === "page") ||
-                   list[0];
-    if (!target || !target.webSocketDebuggerUrl) return { detected: false };
-
-    const WS = globalThis.WebSocket;
-    if (!WS) return { detected: false };
-
-    const wsUrl = String(target.webSocketDebuggerUrl).replace(/ws:\/\/[^/]+/, `ws://${host}:${port}/cdp`);
-    const ws = new WS(wsUrl);
-
-    return await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        try { ws.close(); } catch {}
-        resolve({ detected: false });
+    return await withBidiSession(port, { ...options, timeoutMs }, async (client, context) => {
+      const response = await client.bidi("script.evaluate", {
+        expression: script, target: { context }, awaitPromise: true,
       }, timeoutMs);
-
-      const cleanup = () => {
-        clearTimeout(timer);
-        try { ws.close(); } catch {}
-      };
-
-      const onMessage = (event) => {
-        try {
-          const raw = typeof event.data === "string" ? event.data : event.toString();
-          const msg = JSON.parse(raw);
-          if (msg.id === 1001) {
-            cleanup();
-            const val = msg.result?.result?.value;
-            resolve(val && typeof val === "object" ? val : { detected: false });
-          }
-        } catch {
-          cleanup();
-          resolve({ detected: false });
-        }
-      };
-
-      if (typeof ws.addEventListener === "function") {
-        ws.addEventListener("message", onMessage);
-        ws.addEventListener("error", () => { cleanup(); resolve({ detected: false }); });
-        ws.addEventListener("open", () => {
-          ws.send(JSON.stringify({
-            id: 1001,
-            method: "Runtime.evaluate",
-            params: { expression: script, returnByValue: true, awaitPromise: true }
-          }));
-        });
-      } else if (typeof ws.on === "function") {
-        ws.on("message", (data) => onMessage({ data }));
-        ws.on("error", () => { cleanup(); resolve({ detected: false }); });
-        ws.on("open", () => {
-          ws.send(JSON.stringify({
-            id: 1001,
-            method: "Runtime.evaluate",
-            params: { expression: script, returnByValue: true, awaitPromise: true }
-          }));
-        });
-      } else {
-        cleanup();
-        resolve({ detected: false });
-      }
+      if (response.result?.type !== "success") return { detected: false };
+      const value = decodeRemoteValue(response.result.result);
+      return value && typeof value === "object" ? value : { detected: false };
     });
   } catch {
     return { detected: false };
@@ -321,7 +262,7 @@ export async function detectAndDismissStallModals(portOrOpts, maybeOpts = {}) {
     port = portOrOpts;
     opts = maybeOpts || {};
   }
-  const { cdpEvaluate, host = "127.0.0.1" } = opts;
+  const { cdpEvaluate, host = "127.0.0.1", timeoutMs = 5000 } = opts;
   const script = getStallModalScript();
 
   let rawResult;
@@ -329,7 +270,7 @@ export async function detectAndDismissStallModals(portOrOpts, maybeOpts = {}) {
     if (typeof cdpEvaluate === "function") {
       rawResult = await cdpEvaluate(script);
     } else {
-      rawResult = await cdpEvaluateOverWebSocket(port, host, script);
+      rawResult = await bidiEvaluate(port, script, timeoutMs, { host });
     }
   } catch {
     return { detected: false };
@@ -372,6 +313,18 @@ export function createAutoFixer(opts) {
   const cdpPollMs = Number(opts.cdpPollMs) > 0 ? Number(opts.cdpPollMs) : DEFAULT_CDP_POLL_MS;
 
   const probes = {
+    // Retain legacy hook names for injected callers; defaults use only geckodriver.
+    checkCdp: async (port) => {
+      try {
+        const status = await checkWebDriverStatus(port, { timeoutMs: 3000 });
+        // ready:false means an existing session is busy, not that the listener is down.
+        return { ok: true, status };
+      } catch (error) {
+        return { ok: false, error: String(error?.message || error) };
+      }
+    },
+    // Camoufox is service-managed. Never execute the plugin's Chromium relauncher.
+    relaunchChromium: async () => ({ ok: true }),
     // Default: no target-reached knowledge (legacy behavior). The supervisor wires
     // its hasTargetMarker() so target ports are treated as steady state.
     hasTargetMarker: () => false,
@@ -432,7 +385,7 @@ export function createAutoFixer(opts) {
     } catch {}
   }
 
-  // Bounded CDP wait: one initial probe, then polls until cdpWaitMs elapses.
+  // Bounded WebDriver wait: legacy probe/option names remain compatible.
   async function waitCdp(port) {
     const maxPolls = Math.max(1, Math.ceil(cdpWaitMs / cdpPollMs));
     for (let i = 0; i <= maxPolls; i++) {
@@ -512,7 +465,7 @@ export function createAutoFixer(opts) {
         cdpUp = await waitCdp(item.port);
         steps.push("wait_cdp");
       } else {
-        // driver_dead: container + CDP already verified healthy by assessPort.
+        // driver_dead: container + WebDriver already verified healthy by assessPort.
         cdpUp = true;
       }
     } catch (e) {
@@ -619,7 +572,7 @@ if (isMain) {
   const ORCH_PATH = process.env.DSH_ORCHESTRATOR || path.join(
     (await import("node:os")).homedir(), ".dsh", "plugins", "dsh-survey-orchestrator", "lib", "orchestrator.js"
   );
-  const { FLEET, isContainerRunning, checkCdp, relaunchChromium, deployAgent } = await import(ORCH_PATH);
+  const { FLEET, isContainerRunning, deployAgent } = await import(ORCH_PATH);
   let psLines = [];
   try {
     psLines = String(execSync("ps -eo args", { timeout: 5000 })).split("\n");
@@ -630,7 +583,7 @@ if (isMain) {
     root: ROOT,
     inboxDir: path.join(ROOT, "reports", "inbox"),
     logFile: path.join(ROOT, "logs", "autofix.log"),
-    probes: { isContainerRunning, checkCdp, relaunchChromium, deployAgent, isPortAlive: (port) => psLines.some((l) => l.includes("survey_driver.mjs") && l.includes(`bound port ${port}`)) },
+    probes: { isContainerRunning, deployAgent, isPortAlive: (port) => psLines.some((l) => l.includes("survey_driver.mjs") && l.includes(`bound port ${port}`)) },
   });
   const result = await fixer.tick(psLines);
   console.log(JSON.stringify(result, null, 2));
