@@ -9,7 +9,7 @@ import { harvestControls } from "./harvest_controls.mjs";
 import { evaluateControls, evaluateControlsNeural, MEI_LIN_CHEN_PERSONA } from "./system1_decision.mjs";
 import { getPacingSchedule, sleep, enforcePageDwell } from "./human_pacer.mjs";
 import { stealthClick, getVirtualCursorScript } from "./stealth_mouse.mjs";
-import { selectPageTarget, withBidiClient, createBidiSend } from "./cdp_readonly.mjs";
+import { selectPageTarget, withBidiClient, createBidiSend, connectBidi } from "./cdp_readonly.mjs";
 import { isRewardPortalHost } from "./platform_lock.mjs";
 import { browserActions } from "./bidi_control.mjs";
 

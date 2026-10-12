@@ -108,7 +108,7 @@ import { withBidiClient, closeBidiTab, isPageContext, createBidiSend } from "./c
 export async function autoLaunchDashboardSurvey(port, options = {}) {
   const host = options.host || "127.0.0.1";
   try {
-    return await withBidiClient(port, { ...options, host, persistent: true }, async bidi => {
+    const bidi = await getPersistentBidi(port, options);
       const lock = await enforcePlatformLock(port, { ...options, host, bidi });
       if (lock.recovered) return { launched: false, reason: "platform_lock_recovered" };
 
@@ -171,7 +171,6 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
         action: action.type,
         targetLabel: action.label,
       };
-    });
   } catch (err) {
     return { launched: false, reason: err.message || String(err) };
   }
