@@ -173,7 +173,7 @@ export async function connectBidi(port, options = {}) {
   };
   try {
     if (!wsUrl) {
-      if (!options.createSession || options.discoverSession) {
+      if (!options.createSession || options.discoverSession || options.persistent) {
         const existing = await discoverBidiSession(port, options);
         if (existing) {
           wsUrl = existing.webSocketUrl;
