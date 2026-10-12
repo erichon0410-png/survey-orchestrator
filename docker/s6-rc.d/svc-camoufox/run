@@ -9,11 +9,16 @@ export MOZ_HEADLESS=1
 # Disable content sandbox (container seccomp blocks user namespaces).
 export MOZ_DISABLE_CONTENT_SANDBOX=1
 
+# A /config volume masks image-time directories, and Camoufox also needs its
+# HOME-relative state directory to be traversable by the non-root browser user.
+PROFILE_DIR="${FIREFOX_PROFILE:-/config/.config/camoufox-profile}"
+mkdir -p /config/.camoufox "${PROFILE_DIR}" /config/.cache
+chown -R 911:911 /config/.camoufox "${PROFILE_DIR}" /config/.cache
+
 echo "[svc-camoufox] Starting geckodriver + Camoufox (HTTP 4444, headless, session-assigned BiDi WS)..."
 
 # WebDriver HTTP on 4444. The client sets the persistent profile through
 # moz:firefoxOptions at session creation.
-mkdir -p /config/.cache
 exec /command/s6-setuidgid abc /usr/local/bin/geckodriver \
   --port 4444 \
   --binary /usr/local/bin/camoufox-browser
