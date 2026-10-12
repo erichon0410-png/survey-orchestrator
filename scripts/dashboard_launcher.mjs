@@ -1,7 +1,7 @@
 // scripts/dashboard_launcher.mjs — Autonomous Dashboard Survey Launcher
 import path from "node:path";
 import { stealthClick } from "./stealth_mouse.mjs";
-import { isWrongPortal, enforcePlatformLock } from "./platform_lock.mjs";
+import { isWrongPortal, enforcePlatformLock, PORT_ALLOWED_HOST, HOST_DASHBOARD_URL } from "./platform_lock.mjs";
 
 export function isDashboardPage(target) {
   if (!target || !target.url) return false;
@@ -110,6 +110,18 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
     return await withBidiClient(port, { ...options, host }, async bidi => {
       const lock = await enforcePlatformLock(port, { ...options, host, bidi });
       if (lock.recovered) return { launched: false, reason: "platform_lock_recovered" };
+
+      // If the browser is on a blank page (new session), navigate to the platform dashboard
+      const allTargets = (await bidi.targets()).filter(t => isPageContext(t));
+      const hasContent = allTargets.some(t => t.url && /^https?:/i.test(t.url) && !t.url.startsWith("about:"));
+      if (!hasContent && allTargets.length > 0) {
+        const allowedHost = PORT_ALLOWED_HOST[port];
+        const dashUrl = HOST_DASHBOARD_URL[allowedHost] || "https://www.swagbucks.com/surveys";
+        await bidi.navigate(dashUrl, allTargets[0].context);
+        // Give the page time to load
+        await new Promise(r => setTimeout(r, 5000));
+      }
+
       const dashboardTargets = (await bidi.targets()).filter(t => isPageContext(t) && isDashboardPage(t) && !isWrongPortal(port, t.url));
       if (dashboardTargets.length === 0) return { launched: false, reason: "not_on_dashboard" };
 
