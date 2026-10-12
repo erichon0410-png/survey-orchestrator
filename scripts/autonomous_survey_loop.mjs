@@ -9,13 +9,13 @@ import path from "node:path";
 process.on("unhandledRejection", (err) => console.error("[unhandledRejection]", err));
 process.on("uncaughtException", (err) => console.error("[uncaughtException]", err));
 
-import { tryExecuteFastPath, selectSurveyTarget, withCDPSession } from "./system1_runner.mjs";
+import { tryExecuteFastPath, selectSurveyTarget, withBidiSession } from "./system1_runner.mjs";
 import { autoLaunchDashboardSurvey, isDashboardPage } from "./dashboard_launcher.mjs";
 import { detectAndDismissStallModals } from "./auto_fixer.mjs";
 import { harvestControls } from "./harvest_controls.mjs";
 import { stealthClick } from "./stealth_mouse.mjs";
 import { readSwagbucksBalance } from "./read_balance.mjs";
-import { shouldUseVision, captureAndGround } from "./vision_grounder.mjs";
+import { shouldUseVision, vocaelaGround } from "./vision_grounder.mjs";
 
 const WS = "/home/erich/workspace/survey-orchestrator";
 const TARGET_SB = parseInt(process.env.TARGET_SB || "5000", 10);
@@ -86,49 +86,55 @@ const NON_SURVEY_DOMAINS = [
 
 async function isSurveyOpen(port) {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/cdp/json`, { signal: AbortSignal.timeout(4000) });
-    if (!res.ok) return false;
-    const list = await res.json();
-    const surveyTarget = selectSurveyTarget(list);
-    if (!surveyTarget || !surveyTarget.url) return false;
-    const u = surveyTarget.url.toLowerCase();
+    return await withBidiSession(port, {}, async (client) => {
+      const tree = await client.bidi("browsingContext.getTree", {});
+      const flatten = (contexts, parent = null) => contexts.flatMap((context) => [
+        { ...context, id: context.context, type: parent == null ? "page" : "iframe", parent },
+        ...flatten(context.children || [], context.context),
+      ]);
+      const list = flatten(tree.result.contexts);
+      const surveyTarget = selectSurveyTarget(list);
+      if (!surveyTarget || !surveyTarget.url) return false;
+      const u = surveyTarget.url.toLowerCase();
 
-    // Auto-close known non-survey redirect / affiliate offer pages
-    if (NON_SURVEY_DOMAINS.some((d) => u.includes(d))) {
-      log(`Detected non-survey offer/ad redirect: ${surveyTarget.url}. Auto-closing tab.`);
-      if (surveyTarget.id) {
-        await fetch(`http://127.0.0.1:${port}/cdp/json/close/${surveyTarget.id}`).catch(() => {});
+      // Auto-close known non-survey redirect / affiliate offer pages
+      if (NON_SURVEY_DOMAINS.some((d) => u.includes(d))) {
+        log(`Detected non-survey offer/ad redirect: ${surveyTarget.url}. Auto-closing tab.`);
+        if (surveyTarget.context) {
+          if (surveyTarget.type === "iframe") {
+            await client.navigate("about:blank", surveyTarget.context).catch(() => {});
+          } else {
+            await client.bidi("browsingContext.close", { context: surveyTarget.context }).catch(() => {});
+          }
+        }
+        return false;
       }
-      return false;
-    }
 
-    if (!u.includes("prescreener") &&
-        (u.includes("swagbucks.com/surveys") || u.includes("swagbucks.com/dashboard") ||
-         u.includes("surveyjunkie.com/surveys") || u.includes("surveyjunkie.com/dashboard"))) {
-      return false;
-    }
-    const isSurvey = u.includes("survey") || u.includes("screener") || u.includes("decipher") ||
-                     u.includes("qualtrics") || u.includes("samplicio") || u.includes("compassrose") ||
-                     (!u.includes("swagbucks.com") && !u.includes("surveyjunkie.com") && /^https?:\/\//i.test(u));
-    return isSurvey ? surveyTarget : false;
+      if (!u.includes("prescreener") &&
+          (u.includes("swagbucks.com/surveys") || u.includes("swagbucks.com/dashboard") ||
+           u.includes("surveyjunkie.com/surveys") || u.includes("surveyjunkie.com/dashboard"))) {
+        return false;
+      }
+      const isSurvey = u.includes("survey") || u.includes("screener") || u.includes("decipher") ||
+                       u.includes("qualtrics") || u.includes("samplicio") || u.includes("compassrose") ||
+                       (!u.includes("swagbucks.com") && !u.includes("surveyjunkie.com") && /^https?:\/\//i.test(u));
+      return isSurvey ? surveyTarget : false;
+    });
   } catch {
     return false;
   }
 }
 
-async function getPageSignature(port, target) {
-  return await withCDPSession(port, { target }, async (send) => {
+async function getPageSignature(port) {
+  return await withBidiSession(port, {}, async (client, context) => {
     try {
-      const res = await send("Runtime.evaluate", {
-        expression: `(() => {
+      const signature = await client.evaluate(`(() => {
           const h = document.querySelector('h1, h2, h3, legend, .cf-question__text, .question-text, [class*="question-title"]');
           const txt = h ? h.innerText.trim().slice(0, 150) : document.body.innerText.trim().slice(0, 150);
           const url = location.pathname + location.search;
           return (url + '|' + txt).replace(/\\s+/g, ' ');
-        })()`,
-        returnByValue: true,
-      });
-      return res?.result?.value || "";
+        })()`, context);
+      return signature || "";
     } catch {
       return "";
     }
@@ -173,11 +179,11 @@ function getFailureHistory(signature) {
   return mem[key] || [];
 }
 
-async function handleInterstitialIfAny(port, target) {
-  return await withCDPSession(port, { target }, async (send) => {
+async function handleInterstitialIfAny(port) {
+  return await withBidiSession(port, {}, async (client, context, meta) => {
     let h;
     try {
-      h = await harvestControls(send);
+      h = await harvestControls(client, { context });
     } catch {
       return false;
     }
@@ -193,7 +199,7 @@ async function handleInterstitialIfAny(port, target) {
     if (actionable.length === 0) {
       log(`Clicking interstitial notice page button: "${h.nextButton.label || 'Next'}"`);
       await new Promise((r) => setTimeout(r, 2000));
-      await stealthClick(send, h.nextButton);
+      await stealthClick(client, h.nextButton, { context, isIframe: meta.isIframe });
       return true;
     }
     return false;
@@ -215,7 +221,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
     const surveyTarget = await isSurveyOpen(port);
 
     if (surveyTarget) {
-      const rawSig = await getPageSignature(port, surveyTarget);
+      const rawSig = await getPageSignature(port);
       const currentSignature = (rawSig && rawSig.trim()) ? rawSig.trim() : `[empty_page:${surveyTarget.url}]`;
 
       if (currentSignature === lastPageSignature) {
@@ -228,15 +234,15 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           await new Promise((r) => setTimeout(r, 2000));
         } else if (repeatSignatureCount === 8) {
           log(`Attempting progressive viewport scroll to reveal hidden submit/next controls...`);
-          await withCDPSession(port, { target: surveyTarget }, async (send) => {
-            await send("Runtime.evaluate", { expression: "window.scrollBy(0, 350)" });
+          await withBidiSession(port, {}, async (client, context) => {
+            await client.evaluate("window.scrollBy(0, 350)", context);
           }).catch(() => {});
           await new Promise((r) => setTimeout(r, 2000));
         } else if (repeatSignatureCount === 16) {
           log(`Extended stall. Dismissing any cookie/consent dialogs and scrolling to bottom...`);
           await detectAndDismissStallModals(port);
-          await withCDPSession(port, { target: surveyTarget }, async (send) => {
-            await send("Runtime.evaluate", { expression: "window.scrollTo(0, document.body.scrollHeight)" });
+          await withBidiSession(port, {}, async (client, context) => {
+            await client.evaluate("window.scrollTo(0, document.body.scrollHeight)", context);
           }).catch(() => {});
           await new Promise((r) => setTimeout(r, 2000));
         } else if (repeatSignatureCount >= 40) {
@@ -245,16 +251,16 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           recordFailure(currentSignature, "stall_timeout", repeatSignatureCount);
           // Try one final recovery: dismiss modals + scroll to top
           await detectAndDismissStallModals(port);
-          await withCDPSession(port, { target: surveyTarget }, async (send) => {
-            await send("Runtime.evaluate", { expression: "window.scrollTo(0, 0)" });
+          await withBidiSession(port, {}, async (client, context) => {
+            await client.evaluate("window.scrollTo(0, 0)", context);
           }).catch(() => {});
           await new Promise((r) => setTimeout(r, 3000));
           // If still stuck after final attempt, navigate to dashboard (last resort)
-          const sigAfter = await getPageSignature(port, surveyTarget);
+          const sigAfter = await getPageSignature(port);
           if (sigAfter === currentSignature) {
             log(`Tab truly dead. Navigating to dashboard as last resort.`);
-            await withCDPSession(port, { target: surveyTarget }, async (send) => {
-              await send("Page.navigate", { url: "https://www.swagbucks.com/surveys" });
+            await withBidiSession(port, {}, async (client, context) => {
+              await client.navigate("https://www.swagbucks.com/surveys", context);
             }).catch(() => {});
             lastPageSignature = "";
             repeatSignatureCount = 0;
@@ -293,7 +299,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         }
 
         // Check if pure interstitial page (e.g. intro notice or instructions)
-        const interstitialClicked = await handleInterstitialIfAny(port, surveyTarget);
+        const interstitialClicked = await handleInterstitialIfAny(port);
         if (interstitialClicked) {
           questionsAnswered++;
           repeatSignatureCount = 0;
@@ -321,18 +327,18 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           // 2. Dismiss any overlays
           // 3. If still stuck, record and move on
           await detectAndDismissStallModals(port);
-          await withCDPSession(port, { target: surveyTarget }, async (send) => {
-            await send("Runtime.evaluate", { expression: "window.scrollBy(0, -document.body.scrollHeight)" });
+          await withBidiSession(port, {}, async (client, context) => {
+            await client.evaluate("window.scrollBy(0, -document.body.scrollHeight)", context);
           }).catch(() => {});
           await new Promise((r) => setTimeout(r, 2000));
           // Re-check after alternative strategy
-          const sigAfterAlt = await getPageSignature(port, surveyTarget);
+          const sigAfterAlt = await getPageSignature(port);
           if (sigAfterAlt === currentSignature) {
             recordFailure(currentSignature, "alternative_strategy_failed", repeatSignatureCount);
             log(`Alternative strategy also failed. Moving to next survey.`);
             // Navigate to dashboard (this IS the correct exit — we tried alternatives)
-            await withCDPSession(port, { target: surveyTarget }, async (send) => {
-              await send("Page.navigate", { url: "https://www.swagbucks.com/surveys" });
+            await withBidiSession(port, {}, async (client, context) => {
+              await client.navigate("https://www.swagbucks.com/surveys", context);
             }).catch(() => {});
             lastPageSignature = "";
             repeatSignatureCount = 0;
@@ -348,28 +354,34 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           const visionInstruction = buildVisionInstruction(fastRes, currentSignature);
           log(`[vision] Instruction: "${visionInstruction}"`);
 
-          const visionResult = await withCDPSession(port, { target: surveyTarget }, async (send) => {
-            return await captureAndGround(send, visionInstruction);
+          const visionResult = await withBidiSession(port, {}, async (client, context) => {
+            try {
+              const screenshot = Buffer.from(await client.screenshot(context), "base64");
+              if (screenshot.length === 0) return null;
+              return await vocaelaGround({ screenshot, instruction: visionInstruction });
+            } catch (err) {
+              log(`Vision capture error: ${err.message || String(err)}`);
+              return null;
+            }
           });
 
           if (visionResult) {
             log(`Vision grounded: ${visionResult.action} at [${visionResult.coordinate}]`);
             let typedValue = null;
 
-            await withCDPSession(port, { target: surveyTarget }, async (send) => {
-              const viewport = await send("Page.getLayoutMetrics");
-              const { cssWidth, cssHeight } = viewport?.cssViewportSize || {};
+            await withBidiSession(port, {}, async (client, context) => {
+              const viewport = await client.evaluate(
+                "({ cssWidth: window.innerWidth, cssHeight: window.innerHeight })", context);
+              const { cssWidth, cssHeight } = viewport || {};
               const x = Math.round(visionResult.coordinate[0] * (cssWidth || 1280));
               const y = Math.round(visionResult.coordinate[1] * (cssHeight || 720));
               // Click to focus the element
-              await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-              await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+              await client.click(x, y, context);
               await new Promise((r) => setTimeout(r, 150));
 
-              // CDP mouse events often don't focus text inputs.
+              // Ensure the nearest text input is focused before typing.
               // Force-focus the nearest input/textarea at that coordinate via JS.
-              const focusResult = await send("Runtime.evaluate", {
-                expression: `(() => {
+              const focused = await client.evaluate(`(() => {
                   const px = ${x}, py = ${y};
                   // Find all visible text inputs/textareas
                   const candidates = Array.from(document.querySelectorAll('input[type=text], input[type=number], input[type=date], input[type=tel], input:not([type]), textarea'));
@@ -386,10 +398,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
                   // Scroll into view if needed
                   best.scrollIntoView({ block: 'center' });
                   return { tag: best.tagName.toLowerCase(), type: best.type || '', value: best.value, dist: Math.round(bestDist) };
-                })()`,
-                returnByValue: true,
-              });
-              const focused = focusResult?.result?.value;
+                })()`, context);
 
               if (focused && (focused.tag === "input" || focused.tag === "textarea")) {
                 // Determine what to type based on question context
@@ -406,7 +415,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
                 }
 
                 if (textToType && (!focused.value || focused.value.length === 0)) {
-                  await send("Input.insertText", { text: textToType });
+                  await client.type(textToType, context);
                   log(`Typed "${textToType}" into ${focused.tag} (dist=${focused.dist}px, dobIdx=${dobFieldIndex})`);
                   typedValue = textToType;
                 } else if (focused.value) {
