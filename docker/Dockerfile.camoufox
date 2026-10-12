@@ -2,7 +2,7 @@
 FROM lscr.io/linuxserver/chromium:latest
 
 # Use Camoufox's Firefox binary, not the Python browser-launch wrapper.
-RUN apt-get update -y && apt-get install -y python3-pip libgtk-3-0 libasound2 libx11-xcb1 libnss3 xvfb wget
+RUN apt-get update -y && apt-get install -y python3-pip libgtk-3-0 libasound2 libx11-xcb1 libnss3 xvfb x11vnc wget
 RUN pip3 install --break-system-packages "camoufox[geoip]==0.5.8"
 
 # The proven spike fetches a versioned bundle; resolve active_version at build time.

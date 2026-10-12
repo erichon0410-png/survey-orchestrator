@@ -1,11 +1,17 @@
 #!/usr/bin/with-contenv bash
-# Supervise geckodriver fronting headless Camoufox.
+# Supervise geckodriver fronting Camoufox on a virtual display.
 set -e
 export HOME=/config
 TARGET_URL="${DEFAULT_URL:-https://app.surveyjunkie.com/}"
 
-# Headless: no display server in this container.
-export MOZ_HEADLESS=1
+# Run a persistent virtual X display and expose it through VNC for debugging.
+export DISPLAY=:99
+Xvfb "$DISPLAY" -screen 0 1920x1080x24 -ac +extension GLX +render -noreset &
+XVFB_PID=$!
+x11vnc -display "$DISPLAY" -rfbport 5900 -forever -shared -nopw -listen 0.0.0.0 &
+X11VNC_PID=$!
+trap 'kill "$X11VNC_PID" "$XVFB_PID" 2>/dev/null || true' EXIT TERM INT
+
 # Disable content sandbox (container seccomp blocks user namespaces).
 export MOZ_DISABLE_CONTENT_SANDBOX=1
 
@@ -15,7 +21,7 @@ PROFILE_DIR="${FIREFOX_PROFILE:-/config/.config/camoufox-profile}"
 mkdir -p /config/.camoufox "${PROFILE_DIR}" /config/.cache
 chown -R 911:911 /config/.camoufox "${PROFILE_DIR}" /config/.cache
 
-echo "[svc-camoufox] Starting geckodriver + Camoufox (HTTP 4444, headless, session-assigned BiDi WS)..."
+echo "[svc-camoufox] Starting Xvfb + x11vnc + geckodriver + Camoufox (HTTP 4444, VNC 5900, session-assigned BiDi WS)..."
 
 # WebDriver HTTP on 4444. The client sets the persistent profile through
 # moz:firefoxOptions at session creation.
