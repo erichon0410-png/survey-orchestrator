@@ -28,7 +28,14 @@ async function fixture(t, options = {}) {
     };
     if (state.hang) return;
     if (state.notReady) return json(503, { error: 'session not created', message: 'starting' });
-    if (req.url === '/status') return json(200, { ready: !state.session });
+    if (req.url === '/status') return json(200, {
+      ready: !state.session, message: state.session ? 'Session already started' : '',
+      ...(state.statusSessionId ? { sessionId: state.session } : {}),
+    });
+    if (req.url === '/sessions') {
+      if (state.sessionsUnsupported) { res.writeHead(405); res.end('HTTP method not allowed'); return; }
+      return json(200, state.session ? [{ id: state.session }] : []);
+    }
     if (req.method === 'POST' && req.url === '/session') {
       if (state.session) return json(500, { error: 'session not created', message: 'Maximum number of active sessions' });
       state.creates++;
@@ -82,6 +89,62 @@ test('HTML viewer centers an image on a dark background and polls every 800ms', 
   assert.equal(state.requests.length, 0, 'opening viewer HTML alone does not create a session');
 });
 
+test('screenshot adopts a pre-existing session without creating or navigating', async t => {
+  const { url, state } = await fixture(t);
+  state.session = 'survey-session'; // Created directly at geckodriver, not via the viewer.
+  const shot = await screenshot(url);
+  assert.equal(shot.response.status, 200);
+  assert.deepEqual(shot.data, PNG);
+  assert.equal(state.creates, 0);
+  assert.deepEqual(state.requests.map(req => `${req.method} ${req.url}`), [
+    'GET /status', 'GET /sessions', 'GET /session/survey-session/screenshot',
+  ]);
+});
+
+test('viewer startup and status checks leave geckodriver available to the survey loop', async t => {
+  const { url, state } = await fixture(t);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(state.requests, []);
+  const status = await fetch(`${url}/wd/status`);
+  assert.equal((await status.json()).value.ready, true);
+  assert.equal(state.creates, 0);
+  assert.deepEqual(state.requests.map(req => `${req.method} ${req.url}`), ['GET /status']);
+});
+
+test('status-published session ids can be adopted without legacy sessions discovery', async t => {
+  const { url, state } = await fixture(t);
+  state.session = 'survey-session';
+  state.statusSessionId = true;
+  state.sessionsUnsupported = true;
+  assert.deepEqual((await screenshot(url)).data, PNG);
+  assert.equal(state.creates, 0);
+  assert.deepEqual(state.requests.map(req => `${req.method} ${req.url}`), [
+    'GET /status', 'GET /session/survey-session/screenshot',
+  ]);
+});
+
+test('expired adopted sessions are replaced and only the replacement is navigated', async t => {
+  const { url, state } = await fixture(t);
+  state.session = 'survey-session';
+  state.expire = true;
+  const shot = await screenshot(url);
+  assert.equal(shot.response.status, 200);
+  assert.deepEqual(shot.data, PNG);
+  assert.equal(state.creates, 1);
+  const navigations = state.requests.filter(req => req.method === 'POST' && req.url.endsWith('/url'));
+  assert.deepEqual(navigations.map(req => req.url), ['/session/session-1/url']);
+});
+
+test('undiscoverable active sessions are not overwritten or competed with', async t => {
+  const { url, state } = await fixture(t);
+  state.session = 'unknown-survey-session';
+  state.sessionsUnsupported = true;
+  assert.equal((await screenshot(url)).response.status, 503);
+  assert.equal(state.creates, 0);
+  assert.ok(state.requests.every(req => req.method === 'GET'));
+  assert.equal(state.session, 'unknown-survey-session');
+});
+
 test('concurrent screenshot polling creates exactly one BiDi-enabled session and returns PNG', async t => {
   const { url, state } = await fixture(t);
   const shots = await Promise.all(Array.from({ length: 8 }, () => screenshot(url)));
@@ -110,7 +173,7 @@ test('viewer-created sessions navigate to a visible page before the first screen
   assert.match(html, /Browser active — waiting for survey navigation/);
   assert.match(html, /background:\s*#1a1a2e/);
   assert.deepEqual(state.requests.map(req => `${req.method} ${req.url}`), [
-    'POST /session', 'POST /session/session-1/url', 'GET /session/session-1/screenshot',
+    'GET /status', 'POST /session', 'POST /session/session-1/url', 'GET /session/session-1/screenshot',
   ]);
   await screenshot(url);
   assert.equal(state.requests.filter(req => req.method === 'POST' && req.url.endsWith('/url')).length, 1,
@@ -134,6 +197,7 @@ test('expired screenshot sessions are recreated once even with concurrent pollin
 
 test('wd proxy preserves methods, body, query, status, headers and adopts/deletes client sessions', async t => {
   const { url, state } = await fixture(t);
+  state.sessionsUnsupported = true; // Native geckodriver returns a plain-text 405 here.
   const status = await fetch(`${url}/wd/status`);
   assert.equal((await status.json()).value.ready, true);
   const created = await fetch(`${url}/wd/session`, {

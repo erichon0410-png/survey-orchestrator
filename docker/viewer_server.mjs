@@ -91,6 +91,29 @@ export function createViewerServer({
 
   async function capture() {
     for (let attempt = 0; attempt < 2; attempt++) {
+      // /wd is the public proxy prefix, not a native geckodriver route.
+      // Status is read-only: startup and HTML requests never claim a session.
+      const statusResponse = await webdriver('/status');
+      const status = decodeResponse(statusResponse).value;
+      if (statusResponse.status !== 200 || typeof status?.ready !== 'boolean') {
+        throw new Error('WebDriver status unavailable');
+      }
+      if (status.ready) {
+        sessionId = null;
+      } else if (!sessionId) {
+        // Some drivers publish the id in /status; others support the legacy
+        // /sessions endpoint. Native geckodriver may support neither, so ids
+        // observed in successful proxied New Session responses are retained.
+        sessionId = status.sessionId || null;
+        if (!sessionId) {
+          const sessionsResponse = await webdriver('/sessions');
+          const sessions = decodeResponse(sessionsResponse).value;
+          if (sessionsResponse.status === 200 && Array.isArray(sessions)) {
+            sessionId = sessions[0]?.sessionId || sessions[0]?.id || null;
+          }
+        }
+        if (!sessionId) throw new Error('Active WebDriver session cannot be discovered');
+      }
       if (!sessionId) {
         const alwaysMatch = { browserName: 'firefox', webSocketUrl: true };
         if (firefoxProfile) alwaysMatch['moz:firefoxOptions'] = { args: ['-profile', firefoxProfile] };
