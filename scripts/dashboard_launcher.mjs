@@ -2,6 +2,7 @@
 import path from "node:path";
 import { stealthClick } from "./stealth_mouse.mjs";
 import { isWrongPortal, enforcePlatformLock, PORT_ALLOWED_HOST, HOST_DASHBOARD_URL } from "./platform_lock.mjs";
+import { getPersistentBidi } from "./system1_runner.mjs";
 
 export function isDashboardPage(target) {
   if (!target || !target.url) return false;

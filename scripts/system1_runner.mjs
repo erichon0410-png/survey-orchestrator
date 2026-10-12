@@ -148,14 +148,19 @@ export function selectSurveyTarget(targets, options = {}) {
 // Module-level persistent BiDi clients per port (one WebSocket for the loop's lifetime)
 const _persistentClients = new Map();
 
-/** Borrow the driver's BiDi client, or attach to an existing session on this port. */
-export async function withBidiSession(port, options = {}, fn) {
-  // Reuse the persistent client if we already have one for this port
+/** Get or create the persistent BiDi client for a port. */
+export async function getPersistentBidi(port, options = {}) {
   let bidi = _persistentClients.get(port);
   if (!bidi) {
     bidi = await connectBidi(port, { ...options, createSession: true });
     _persistentClients.set(port, bidi);
   }
+  return bidi;
+}
+
+/** Borrow the driver's BiDi client, or attach to an existing session on this port. */
+export async function withBidiSession(port, options = {}, fn) {
+  const bidi = await getPersistentBidi(port, options);
   try {
     const flatten = (contexts, parent = null) => contexts.flatMap(target => [
       { ...target, id: target.context, type: parent == null ? "page" : "iframe", parent },
