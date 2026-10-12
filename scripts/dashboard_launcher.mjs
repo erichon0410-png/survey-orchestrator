@@ -110,7 +110,7 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
   try {
     const bidi = await getPersistentBidi(port, options);
       const lock = await enforcePlatformLock(port, { ...options, host, bidi });
-      if (lock.recovered) return { launched: false, reason: "platform_lock_recovered" };
+      // If platform lock recovered (was on wrong/blank page), fall through to navigate to dashboard
 
       // If the browser is on a blank page (new session), navigate to the platform dashboard
       const allTargets = (await bidi.targets()).filter(t => isPageContext(t));
