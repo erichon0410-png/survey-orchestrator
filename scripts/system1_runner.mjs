@@ -152,7 +152,7 @@ const _persistentClients = new Map();
 export async function getPersistentBidi(port, options = {}) {
   let bidi = _persistentClients.get(port);
   if (!bidi) {
-    bidi = await connectBidi(port, { ...options, createSession: true });
+    bidi = await connectBidi(port, { ...options, persistent: true });
     _persistentClients.set(port, bidi);
   }
   return bidi;
