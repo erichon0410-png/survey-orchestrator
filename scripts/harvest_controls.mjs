@@ -111,7 +111,17 @@ export function getHarvestScript() {
     const isInHeaderOrNav = !!headerEl && !['BODY', 'HTML', 'MAIN'].includes(headerEl.tagName) && !headerEl.className?.includes?.('without-');
     const isButtonLike = role === "button" || tag === "button" || (tag === "input" && (type === "submit" || type === "button")) || role === "link" || tag === "a";
     const isNotOptionOrInput = role !== "radio" && type !== "radio" && role !== "checkbox" && type !== "checkbox" && role !== "textbox" && tag !== "textarea";
-    const isSubmitOrNext = isButtonLike && isNotOptionOrInput && !isBack && !isInHeaderOrNav && (
+    const authAncestors = [];
+    let authAncestor = el.parentElement;
+    while (authAncestor) {
+      authAncestors.push(authAncestor);
+      authAncestor = authAncestor.parentElement;
+    }
+    const isAuthSocialLogin = /\bcontinue with (google|facebook|apple|twitter)\b/i.test(label) ||
+      authAncestors.some(ancestor => /\b(login|signin|auth|oauth|account)\b/i.test(
+        (ancestor.id || "") + " " + (typeof ancestor.className === "string" ? ancestor.className : "")
+      ));
+    const isSubmitOrNext = isButtonLike && isNotOptionOrInput && !isBack && !isInHeaderOrNav && !isAuthSocialLogin && (
       (label.length <= 40 && /\\b(next|continue|submit|proceed|forward|done|finish)\\b/i.test(label)) ||
       /^[➔→>»▶\\s]+$/.test(label) ||
       /\\b(next|continue|arrow|submit|forward)\\b/i.test(clsStr) ||
