@@ -19,6 +19,7 @@ import { shouldUseVision, vocaelaGround } from "./vision_grounder.mjs";
 
 const WS = "/home/erich/workspace/survey-orchestrator";
 const TARGET_SB = parseInt(process.env.TARGET_SB || "5000", 10);
+const BIDI_PORT = parseInt(process.env.BIDI_PORT || "3020", 10);
 const BASELINE_SB = 4230;
 
 function log(msg, detail = null) {
@@ -86,7 +87,7 @@ const NON_SURVEY_DOMAINS = [
 
 async function isSurveyOpen(port) {
   try {
-    return await withBidiSession(port, {}, async (client) => {
+    return await withBidiSession(BIDI_PORT, {}, async (client) => {
       const tree = await client.bidi("browsingContext.getTree", {});
       const flatten = (contexts, parent = null) => contexts.flatMap((context) => [
         { ...context, id: context.context, type: parent == null ? "page" : "iframe", parent },
@@ -126,7 +127,7 @@ async function isSurveyOpen(port) {
 }
 
 async function getPageSignature(port) {
-  return await withBidiSession(port, {}, async (client, context) => {
+  return await withBidiSession(BIDI_PORT, {}, async (client, context) => {
     try {
       const signature = await client.evaluate(`(() => {
           const h = document.querySelector('h1, h2, h3, legend, .cf-question__text, .question-text, [class*="question-title"]');
@@ -180,7 +181,7 @@ function getFailureHistory(signature) {
 }
 
 async function handleInterstitialIfAny(port) {
-  return await withBidiSession(port, {}, async (client, context, meta) => {
+  return await withBidiSession(BIDI_PORT, {}, async (client, context, meta) => {
     let h;
     try {
       h = await harvestControls(client, { context });
@@ -230,18 +231,18 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
         if (repeatSignatureCount === 4) {
           log(`Stall detected on question "${currentSignature.slice(0, 60)}...". Invoking modal unstuck & recovery.`);
-          await detectAndDismissStallModals(port);
+          await detectAndDismissStallModals(BIDI_PORT);
           await new Promise((r) => setTimeout(r, 2000));
         } else if (repeatSignatureCount === 8) {
           log(`Attempting progressive viewport scroll to reveal hidden submit/next controls...`);
-          await withBidiSession(port, {}, async (client, context) => {
+          await withBidiSession(BIDI_PORT, {}, async (client, context) => {
             await client.evaluate("window.scrollBy(0, 350)", context);
           }).catch(() => {});
           await new Promise((r) => setTimeout(r, 2000));
         } else if (repeatSignatureCount === 16) {
           log(`Extended stall. Dismissing any cookie/consent dialogs and scrolling to bottom...`);
-          await detectAndDismissStallModals(port);
-          await withBidiSession(port, {}, async (client, context) => {
+          await detectAndDismissStallModals(BIDI_PORT);
+          await withBidiSession(BIDI_PORT, {}, async (client, context) => {
             await client.evaluate("window.scrollTo(0, document.body.scrollHeight)", context);
           }).catch(() => {});
           await new Promise((r) => setTimeout(r, 2000));
@@ -250,8 +251,8 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           // Record failure in persistent memory (Bug 3 integration)
           recordFailure(currentSignature, "stall_timeout", repeatSignatureCount);
           // Try one final recovery: dismiss modals + scroll to top
-          await detectAndDismissStallModals(port);
-          await withBidiSession(port, {}, async (client, context) => {
+          await detectAndDismissStallModals(BIDI_PORT);
+          await withBidiSession(BIDI_PORT, {}, async (client, context) => {
             await client.evaluate("window.scrollTo(0, 0)", context);
           }).catch(() => {});
           await new Promise((r) => setTimeout(r, 3000));
@@ -259,7 +260,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           const sigAfter = await getPageSignature(port);
           if (sigAfter === currentSignature) {
             log(`Tab truly dead. Navigating to dashboard as last resort.`);
-            await withBidiSession(port, {}, async (client, context) => {
+            await withBidiSession(BIDI_PORT, {}, async (client, context) => {
               await client.navigate("https://www.swagbucks.com/surveys", context);
             }).catch(() => {});
             lastPageSignature = "";
@@ -283,7 +284,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
       // 2. Execute fast-path on active questionnaire with post-action verification
       try {
-        const fastRes = await tryExecuteFastPath(port, {
+        const fastRes = await tryExecuteFastPath(BIDI_PORT, {
           target: surveyTarget,
           useNeuralLaya: true,
           timeoutMs: 35000,
@@ -326,8 +327,8 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           // 1. Scroll to reveal hidden controls
           // 2. Dismiss any overlays
           // 3. If still stuck, record and move on
-          await detectAndDismissStallModals(port);
-          await withBidiSession(port, {}, async (client, context) => {
+          await detectAndDismissStallModals(BIDI_PORT);
+          await withBidiSession(BIDI_PORT, {}, async (client, context) => {
             await client.evaluate("window.scrollBy(0, -document.body.scrollHeight)", context);
           }).catch(() => {});
           await new Promise((r) => setTimeout(r, 2000));
@@ -337,7 +338,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
             recordFailure(currentSignature, "alternative_strategy_failed", repeatSignatureCount);
             log(`Alternative strategy also failed. Moving to next survey.`);
             // Navigate to dashboard (this IS the correct exit — we tried alternatives)
-            await withBidiSession(port, {}, async (client, context) => {
+            await withBidiSession(BIDI_PORT, {}, async (client, context) => {
               await client.navigate("https://www.swagbucks.com/surveys", context);
             }).catch(() => {});
             lastPageSignature = "";
@@ -354,7 +355,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           const visionInstruction = buildVisionInstruction(fastRes, currentSignature);
           log(`[vision] Instruction: "${visionInstruction}"`);
 
-          const visionResult = await withBidiSession(port, {}, async (client, context) => {
+          const visionResult = await withBidiSession(BIDI_PORT, {}, async (client, context) => {
             try {
               const screenshot = Buffer.from(await client.screenshot(context), "base64");
               if (screenshot.length === 0) return null;
@@ -369,7 +370,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
             log(`Vision grounded: ${visionResult.action} at [${visionResult.coordinate}]`);
             let typedValue = null;
 
-            await withBidiSession(port, {}, async (client, context) => {
+            await withBidiSession(BIDI_PORT, {}, async (client, context) => {
               const viewport = await client.evaluate(
                 "({ cssWidth: window.innerWidth, cssHeight: window.innerHeight })", context);
               const { cssWidth, cssHeight } = viewport || {};
@@ -442,7 +443,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         }
 
         log(`Question unhandled (${fastRes?.reason || "unknown"}). Attempting modal dismissal...`);
-        await detectAndDismissStallModals(port);
+        await detectAndDismissStallModals(BIDI_PORT);
         await new Promise((r) => setTimeout(r, 3000));
       } catch (err) {
         log(`Execution error on active survey: ${err.message || String(err)}`);
@@ -455,7 +456,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
     log("No active survey detected. Checking platform balance...");
     let balanceInfo = null;
     try {
-      balanceInfo = await readSwagbucksBalance(port);
+      balanceInfo = await readSwagbucksBalance(BIDI_PORT);
     } catch (e) {
       log(`Failed to read balance: ${e.message}`);
     }
