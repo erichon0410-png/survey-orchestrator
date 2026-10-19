@@ -160,6 +160,15 @@ export function createViewerServer({
         res.end(body);
         return;
       }
+      if (req.method === 'GET' && path === '/wd/current-session') {
+        const current = await serialized(() => sessionId ? {
+          sessionId,
+          webSocketUrl: `ws://${req.headers.host}/wd/session/${encodeURIComponent(sessionId)}`,
+        } : { sessionId: null });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(current));
+        return;
+      }
       if (path.startsWith('/wd/')) {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);

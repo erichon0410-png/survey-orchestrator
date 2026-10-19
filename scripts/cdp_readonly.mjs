@@ -66,7 +66,13 @@ async function webdriverRequest(port, route, options = {}, init = {}) {
   const response = await (options.fetchFn || fetch)(`${webdriverBase(port, options)}${route}`, {
     ...init, method: init.method || "GET", signal: AbortSignal.timeout(options.timeoutMs || 30_000),
   });
-  const payload = await response.json();
+  let payload;
+  try { payload = await response.json(); }
+  catch (error) {
+    // Native geckodriver uses plain text for unsupported HTTP methods/routes.
+    if (!response.ok) throw new Error(`geckodriver HTTP ${response.status}`);
+    throw error;
+  }
   if (!response.ok || payload.value?.error) {
     throw new Error(`geckodriver HTTP ${response.status}: ${payload.value?.message || payload.value?.error || JSON.stringify(payload)}`);
   }
@@ -99,6 +105,20 @@ export async function discoverBidiSession(port, options = {}) {
     // Tolerate unsupported routes, not failed/auth-denied HTTP access.
     if (!/HTTP (404|405)|unknown command/.test(error.message)) throw error;
   }
+  try {
+    // The viewer retains ids observed in New Session responses even when native
+    // geckodriver cannot list sessions. This endpoint is optional on older viewers.
+    const response = await (options.fetchFn || fetch)(`${webdriverBase(port, options)}/current-session`, {
+      method: "GET", signal: AbortSignal.timeout(options.timeoutMs || 30_000),
+    });
+    if (response.ok) {
+      const current = await response.json();
+      if (typeof current?.sessionId === "string" && current.sessionId) {
+        return sessionDetails({ sessionId: current.sessionId,
+          webSocketUrl: `ws://${options.host || "127.0.0.1"}:${port}/wd/session/${encodeURIComponent(current.sessionId)}` });
+      }
+    }
+  } catch { /* Keep legacy discovery and the validated session record fallback. */ }
   for (const candidate of candidates) {
     const details = sessionDetails(candidate);
     if (details) return details;
@@ -211,7 +231,7 @@ export async function connectBidi(port, options = {}) {
       if (record?.webSocketUrl === wsUrl) ownedSessionId = record.sessionId;
     }
     if (!/^wss?:$/.test(returned.protocol)) throw new Error("BiDi WebSocket URL must use ws or wss");
-    const socketPath = returned.pathname.replace(/^\/cdp(?=\/)/, "");
+    const socketPath = returned.pathname.replace(/^\/(?:cdp|wd)(?=\/)/, "");
     wsUrl = `${returned.protocol}//${host}:${port}/cdp${socketPath}${returned.search}`;
     bidi = (options.clientFactory || (config => new BidiClient(config)))({ wsUrl, timeoutMs });
     const closeTransport = bidi.close.bind(bidi);
