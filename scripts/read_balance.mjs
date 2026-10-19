@@ -1,8 +1,6 @@
 import { withBidiSession } from "./system1_runner.mjs";
 
-const BIDI_PORT = parseInt(process.env.BIDI_PORT || "3020", 10);
-
-export async function readSwagbucksBalance(port = BIDI_PORT) {
+export async function readSwagbucksBalance(port = 3014) {
   return await withBidiSession(port, { match: "swagbucks" }, async (bidi, context) => {
     const res = await bidi.evaluate(String.raw`(() => {
         const selList = [
@@ -37,7 +35,7 @@ export async function readSwagbucksBalance(port = BIDI_PORT) {
 }
 
 if (process.argv[1] && process.argv[1].includes("read_balance.mjs")) {
-  const port = parseInt(process.argv[2] || String(BIDI_PORT), 10);
+  const port = parseInt(process.argv[2] || "3014", 10);
   readSwagbucksBalance(port).then(b => {
     console.log("Balance:", JSON.stringify(b, null, 2));
     process.exit(0);
