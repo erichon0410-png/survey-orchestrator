@@ -116,6 +116,27 @@ await test('1. tryExecuteFastPath handles demographic choice, paces reading/dwel
   assert.ok(pressedEvents[1].y >= 380 && pressedEvents[1].y <= 440, `next click y=${pressedEvents[1].y}`);
 });
 
+await test('consent pages click the answer control and actual Continue button', async () => {
+  const mouseEvents = [];
+  const mockSend = async (method, params) => {
+    if (method === "Runtime.evaluate") return { result: { value: {
+      url: "https://example.test/consent/123",
+      isConsentPage: true,
+      question: "I want to continue with the other survey...",
+      controls: [
+        { role: "radio", type: "radio", label: "I want to continue with the other survey... Yes", checked: false, x: 100, y: 200, w: 20, h: 20, isSubmitOrNext: false },
+        { role: "button", tag: "button", label: "Continue", x: 300, y: 400, w: 100, h: 40, isSubmitOrNext: true },
+      ],
+    } } };
+    if (method === "Input.dispatchMouseEvent") { mouseEvents.push(params); return {}; }
+    return {};
+  };
+  const result = await tryExecuteFastPath(3014, { send: mockSend, sleepFn: async () => {} });
+  assert.equal(result.action, "consent_page_submitted");
+  assert.equal(result.nextClicked, true);
+  assert.equal(mouseEvents.filter((e) => e.type === "mousePressed").length, 2);
+});
+
 await test('2. tryExecuteFastPath handles question without next button', async () => {
   const mouseEvents = [];
   const sleepCalls = [];
@@ -495,4 +516,3 @@ function encodeRemoteValue(value) {
 }
 
 console.log("PASS: test_system1_runner");
-

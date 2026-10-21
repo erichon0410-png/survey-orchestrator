@@ -261,6 +261,37 @@ async function runFastPath(client, options = {}) {
     };
   }
 
+  // Consent pages have a deliberately simple layout: one answer control followed
+  // by a real Continue/Next/Submit button. Their descriptive heading is often
+  // associated with the radio label, so never send this layout through the
+  // generic question parser.
+  const consentAnswerControls = harvested.controls.filter((c) =>
+    !c.isSubmitOrNext && (c.role === "radio" || c.type === "radio" || c.role === "checkbox" || c.type === "checkbox")
+  );
+  const isConsentPage = harvested.isConsentPage === true ||
+    /\/consent\//i.test(harvested.url || "") ||
+    (consentAnswerControls.length === 1 && !!harvested.nextButton);
+  if (isConsentPage && harvested.nextButton) {
+    const consentControl = consentAnswerControls[0];
+    if (!consentControl) return { handled: false, reason: "consent_missing_answer" };
+    if (!consentControl.checked) {
+      await clickAndVerifyControl(client, consentControl, { ...options, isIframe: options.isIframe });
+    }
+    const consentDwell = 500 + Math.floor(Math.random() * 500);
+    await sleepFn(consentDwell);
+    const guard = await guardNextClick(bidi, { context });
+    if (!guard.allow) return { handled: false, reason: guard.reason, scan: guard.scan };
+    console.log(`[fastpath] Consent page: clicking actual next button: "${harvested.nextButton.label}"`);
+    await stealthClick(client, harvested.nextButton, { ...options, isIframe: options.isIframe });
+    return {
+      handled: true,
+      action: "consent_page_submitted",
+      optionClicked: consentControl.label,
+      nextClicked: true,
+      pacedMs: consentDwell,
+    };
+  }
+
   // If local heuristic cannot handle it and neural Laya is enabled (Tier 2: Unsloth Studio Laya ~100ms)
   const enableNeuralLaya = options.useNeuralLaya ?? (
     options.fetchFn != null ||

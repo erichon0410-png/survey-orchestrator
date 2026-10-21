@@ -122,10 +122,10 @@ export function getHarvestScript() {
         (ancestor.id || "") + " " + (typeof ancestor.className === "string" ? ancestor.className : "")
       ));
     const isSubmitOrNext = isButtonLike && isNotOptionOrInput && !isBack && !isInHeaderOrNav && !isAuthSocialLogin && (
-      (label.length <= 40 && /\\b(next|continue|submit|proceed|forward|done|finish)\\b/i.test(label)) ||
+      (label.length <= 40 && /\\b(next|continue|submit|proceed|forward|done|finish|agree|accept)\\b/i.test(label)) ||
       /^[➔→>»▶\\s]+$/.test(label) ||
-      /\\b(next|continue|arrow|submit|forward)\\b/i.test(clsStr) ||
-      /\\b(next|continue|submit|forward)\\b/i.test(el.id || "") ||
+      /\\b(next|continue|arrow|submit|forward|agree|accept)\\b/i.test(clsStr) ||
+      /\\b(next|continue|submit|forward|agree|accept)\\b/i.test(el.id || "") ||
       (type === "submit" && !/^(shop|search|earn|menu|cancel|close|help|support|faq|more)$/i.test(label.trim()))
     );
 
@@ -391,6 +391,8 @@ export function getHarvestScript() {
   }
 
   return {
+    url: location.href,
+    isConsentPage: /\/consent\//i.test(location.href),
     question: extractQuestion(),
     controls: visibleControls,
     questionGroups,
@@ -440,6 +442,7 @@ export async function harvestControls(client, options = {}) {
   }
   const controls = Array.isArray(raw) ? raw : (raw?.controls || []);
   const question = typeof raw?.question === "string" ? raw.question : "";
+  const url = typeof raw?.url === "string" ? raw.url : "";
   const isRealButton = (c) => c && (c.role === "button" || c.tag === "button" || (c.tag === "input" && (c.type === "submit" || c.type === "button")));
   const nextButton = controls.find((c) => c.isSubmitOrNext && !c.disabled && isRealButton(c)) ||
                      controls.find((c) => c.isSubmitOrNext && isRealButton(c)) || null;
@@ -452,6 +455,8 @@ export async function harvestControls(client, options = {}) {
 
   return {
     question,
+    url,
+    isConsentPage: raw?.isConsentPage === true,
     controls,
     nextButton,
     radios,
