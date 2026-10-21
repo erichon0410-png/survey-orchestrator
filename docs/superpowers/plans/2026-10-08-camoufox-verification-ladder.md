@@ -63,6 +63,9 @@ The agent completes one real survey start-to-finish, unassisted.
 - **Pass signal:** the survey reaches the completion/thank-you state; points/reward credited on the portal; no human intervention.
 - **Watch:** Selkies stream shows the whole thing; a screenshot at start, mid, and end.
 
+### Known issue (2026-10-21, Laya test run on port 3014)
+First autonomous end-to-end attempt. Laya navigated into a survey, answered ~8 questions correctly via System1 fastpath with human pacing, then **stalled in a loop on a `/consent/` page**: the fastpath kept re-clicking the same "I want to continue…" radio and misread the consent Continue button's long label text as an answer option. Page never advanced (attempt 1/40 repeated). This is a **decision-engine / fastpath classification bug, not a browser defect** — consistent with Rung 6 being model-quality-gated. Open fix: consent pages need their own handling (detect consent layout, click the real Continue control, do not treat heading text as an option).
+
 > **Why this is NOT the "browser works" gate:** full-survey completion is blocked by **model quality**, not by the browser. The original infrastructure never reliably finished a survey because the model cannot answer a few questions properly — that failure mode exists independent of Chromium vs Camoufox. Gating the browser switch on full-survey completion would mean we can never declare the transport "working" even when it is perfect. So Rung 6 is tracked as its own, separate goal (the *final* objective) and is **not** a precondition for merging the Camoufox switch. A browser that passes Rungs 1–5 + 7 is "working" for our purposes; Rung 6 progress is reported alongside it, honestly attributed to model quality when it stalls.
 
 ## Rung 7 — STABILITY + MEMORY (the user's original reason)
