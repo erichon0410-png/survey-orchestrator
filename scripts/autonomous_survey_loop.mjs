@@ -5,6 +5,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { createLayaStatus } from "./laya_status.mjs";
 
 process.on("unhandledRejection", (err) => console.error("[unhandledRejection]", err));
 process.on("uncaughtException", (err) => console.error("[uncaughtException]", err));
@@ -84,7 +85,7 @@ const NON_SURVEY_DOMAINS = [
   "google.com"
 ];
 
-async function isSurveyOpen(port) {
+async function isSurveyOpen(port, onTarget = () => {}) {
   try {
     return await withBidiSession(port, {}, async (client) => {
       const tree = await client.bidi("browsingContext.getTree", {});
@@ -95,6 +96,7 @@ async function isSurveyOpen(port) {
       const list = flatten(tree.result.contexts);
       const surveyTarget = selectSurveyTarget(list);
       if (!surveyTarget || !surveyTarget.url) return false;
+      onTarget(surveyTarget);
       const u = surveyTarget.url.toLowerCase();
 
       // Auto-close known non-survey redirect / affiliate offer pages
@@ -214,15 +216,29 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
   let repeatSignatureCount = 0;
   let visionAttemptsForCurrentPage = 0;
   let dobFieldIndex = 0; // tracks which DOB field we're filling (0=Month, 1=Day, 2=Year)
-  let lastStateChange = Date.now();
+  let loopIteration = 0;
+  let balanceSb = null;
+  const writeStatus = createLayaStatus(port);
+  writeStatus();
+  // Keep the watchdog fresh even while a browser/model action is awaiting a reply.
+  const heartbeat = setInterval(() => writeStatus(), 5000);
+  heartbeat.unref();
 
-  while (true) {
+  try {
+  while (!options.signal?.aborted) {
+    writeStatus({ loop_iteration: ++loopIteration });
     // 1. Check if an active survey is open
-    const surveyTarget = await isSurveyOpen(port);
+    const surveyTarget = await isSurveyOpen(port, target => writeStatus({ url: target.url }));
 
     if (surveyTarget) {
       const rawSig = await getPageSignature(port);
       const currentSignature = (rawSig && rawSig.trim()) ? rawSig.trim() : `[empty_page:${surveyTarget.url}]`;
+      const consentPage = /\/consent(?:\/|[?#]|$)/i.test(surveyTarget.url) || /\b(informed consent|agree to participate)\b/i.test(rawSig);
+      writeStatus({
+        state: consentPage ? "consent_page" : "survey_active",
+        current_question_text: rawSig.includes("|") ? rawSig.slice(rawSig.indexOf("|") + 1, rawSig.indexOf("|") + 81) : "",
+        ...(consentPage ? { last_action: "consent page hit" } : {}),
+      });
 
       if (currentSignature === lastPageSignature) {
         repeatSignatureCount++;
@@ -230,6 +246,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
         if (repeatSignatureCount === 4) {
           log(`Stall detected on question "${currentSignature.slice(0, 60)}...". Invoking modal unstuck & recovery.`);
+          writeStatus({ last_action: "stall recovery: dismissed modals" });
           await detectAndDismissStallModals(port);
           await new Promise((r) => setTimeout(r, 2000));
         } else if (repeatSignatureCount === 8) {
@@ -249,6 +266,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           log(`Persistent stall detected (attempt ${repeatSignatureCount}/40). Recording blocked state. NOT closing tab.`);
           // Record failure in persistent memory (Bug 3 integration)
           recordFailure(currentSignature, "stall_timeout", repeatSignatureCount);
+          writeStatus({ last_action: "persistent stall detected" });
           // Try one final recovery: dismiss modals + scroll to top
           await detectAndDismissStallModals(port);
           await withBidiSession(port, {}, async (client, context) => {
@@ -278,7 +296,6 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         const priorHistory = getFailureHistory(currentSignature);
         visionAttemptsForCurrentPage = priorHistory.length >= 2 ? priorHistory.length : 0;
         dobFieldIndex = 0;
-        lastStateChange = Date.now();
       }
 
       // 2. Execute fast-path on active questionnaire with post-action verification
@@ -291,7 +308,13 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         });
 
         if (fastRes && fastRes.handled) {
-          questionsAnswered++;
+          const isConsent = fastRes.action === "consent_page_submitted";
+          questionsAnswered += isConsent || fastRes.decision?.type === "interstitial" ? 0 : (fastRes.questionsAnswered ?? 1);
+          writeStatus({
+            state: isConsent ? "consent_page" : "survey_active",
+            questions_answered: questionsAnswered,
+            last_action: fastRes.action || `answered question: ${fastRes.decision?.type || "clicked option"}`,
+          });
           repeatSignatureCount = 0;
           log(`Handled question ${questionsAnswered}: "${fastRes.optionClicked || fastRes.decision?.type}" (paced ${fastRes.pacedMs}ms)`);
           await new Promise((r) => setTimeout(r, 2000)); // Allow DOM transition
@@ -301,7 +324,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         // Check if pure interstitial page (e.g. intro notice or instructions)
         const interstitialClicked = await handleInterstitialIfAny(port);
         if (interstitialClicked) {
-          questionsAnswered++;
+          writeStatus({ last_action: "clicked continue on interstitial" });
           repeatSignatureCount = 0;
           await new Promise((r) => setTimeout(r, 2000));
           continue;
@@ -431,6 +454,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
               dobFieldIndex = (dobFieldIndex + 1) % 3;
             }
             questionsAnswered++;
+            writeStatus({ questions_answered: questionsAnswered, last_action: typedValue ? "typed answer via vision" : "clicked answer via vision" });
             repeatSignatureCount = 0;
             visionAttemptsForCurrentPage = 0;
             await new Promise((r) => setTimeout(r, 2000));
@@ -446,6 +470,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         await new Promise((r) => setTimeout(r, 3000));
       } catch (err) {
         log(`Execution error on active survey: ${err.message || String(err)}`);
+        writeStatus({ state: "error", last_action: `execution error: ${err.message || String(err)}` });
         await new Promise((r) => setTimeout(r, 4000));
       }
       continue;
@@ -453,14 +478,18 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
     // 3. No active survey open — check dashboard balance!
     log("No active survey detected. Checking platform balance...");
+    writeStatus({ state: "idle", current_question_text: "", last_action: "checking balance" });
     let balanceInfo = null;
     try {
       balanceInfo = await readSwagbucksBalance(port);
     } catch (e) {
       log(`Failed to read balance: ${e.message}`);
+      writeStatus({ state: "error", last_action: `balance check failed: ${e.message}` });
     }
 
-    if (balanceInfo && balanceInfo.raw) {
+    if (Number.isFinite(balanceInfo?.raw)) {
+      balanceSb = balanceInfo.raw;
+      writeStatus({ state: "idle", balance_sb: balanceSb, last_action: "checked balance" });
       const currentSb = balanceInfo.raw;
       const netEarnedToday = currentSb - BASELINE_SB;
       log(`Current balance: ${currentSb} SB (Net today: ${netEarnedToday >= 0 ? '+' : ''}${netEarnedToday} SB)`);
@@ -486,6 +515,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
       const launchRes = await autoLaunchDashboardSurvey(port);
       if (launchRes && launchRes.launched) {
         log(`Launched survey via ${launchRes.action} ("${launchRes.targetLabel}")`);
+        writeStatus({ state: launchRes.action === "dismiss_modal" ? "idle" : "survey_active", last_action: launchRes.action === "dismiss_modal" ? "dismissed dashboard modal" : "launched survey" });
         if (launchRes.action === "dismiss_modal") {
           log("Dismissed dashboard modal overlay. Re-checking dashboard to launch survey...");
           await new Promise((r) => setTimeout(r, 1500));
@@ -493,28 +523,45 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         }
         for (let w = 0; w < 6; w++) {
           await new Promise((r) => setTimeout(r, 2000));
-          if (await isSurveyOpen(port)) {
+          if (await isSurveyOpen(port, target => writeStatus({ url: target.url }))) {
             log("Survey successfully loaded into active tab!");
             break;
           }
         }
       } else {
         log(`Dashboard launch result: ${launchRes?.reason || "none"}. Waiting 15s before re-checking...`);
+        writeStatus({ last_action: `survey not launched: ${launchRes?.reason || "none"}` });
         await new Promise((r) => setTimeout(r, 15000));
       }
     } catch (err) {
       log(`Error launching survey: ${err.message}`);
+      writeStatus({ state: "error", last_action: `launch error: ${err.message}` });
       await new Promise((r) => setTimeout(r, 10000));
     }
   }
 
+  if (options.signal?.aborted) {
+    try { balanceSb = (await readSwagbucksBalance(port))?.raw ?? balanceSb; } catch {}
+  }
+  writeStatus({ state: "completed", balance_sb: balanceSb, last_action: options.signal?.aborted ? "clean exit" : "target reached" });
   log(`Autonomous execution complete on port ${port}.`);
   return { completed: true, questionsAnswered };
+  } catch (err) {
+    writeStatus({ state: "error", last_action: `fatal error: ${err.message || String(err)}` });
+    throw err;
+  } finally {
+    clearInterval(heartbeat);
+    // Drain only on shutdown so the CLI's process.exit cannot drop the final file.
+    await writeStatus.flush();
+  }
 }
 
 if (process.argv[1] && process.argv[1].includes("autonomous_survey_loop.mjs")) {
   const port = parseInt(process.argv[2] || "3014", 10);
-  runAutonomousLoop(port).then(() => {
+  const shutdown = new AbortController();
+  process.once("SIGINT", () => shutdown.abort());
+  process.once("SIGTERM", () => shutdown.abort());
+  runAutonomousLoop(port, { signal: shutdown.signal }).then(() => {
     process.exit(0);
   }).catch((err) => {
     console.error("Autonomous loop fatal error:", err);

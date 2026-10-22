@@ -5,7 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { BidiClient } from '../scripts/bidi_control.mjs';
-import { selectSurveyTarget, withBidiSession } from '../scripts/system1_runner.mjs';
+import { selectSurveyTarget } from '../scripts/system1_runner.mjs';
 import { harvestControls } from '../scripts/harvest_controls.mjs';
 import { stealthClick } from '../scripts/stealth_mouse.mjs';
 
@@ -51,6 +51,8 @@ async function fixture(t, overrides = {}) {
   await bidi.connect();
   t.after(() => bidi.close());
   const writes = [];
+  const statuses = [];
+  let heartbeat;
   const sandbox = {
     Buffer, path, Date, AbortSignal,
     console: { log() {}, error() {} },
@@ -59,11 +61,22 @@ async function fixture(t, overrides = {}) {
     fetch: () => { throw new Error('Offline test forbids HTTP discovery'); },
     setTimeout: callback => { callback(); return 0; },
     selectSurveyTarget,
-    withBidiSession: (actualPort, options, fn) => {
+    // Persistent production sessions no longer accept an injected bidi option.
+    // Bind the fixture directly to the in-memory peer; never discover a live session.
+    withBidiSession: async (actualPort, options, fn) => {
       assert.equal(actualPort, port);
       assert.deepEqual(plain(options), {}, 'loop delegates active-context selection to the BiDi helper');
-      return withBidiSession(actualPort, { bidi }, fn);
+      const flatten = (contexts, parent = null) => contexts.flatMap(target => [
+        { ...target, id: target.context, type: parent == null ? 'page' : 'iframe', parent },
+        ...flatten(target.children || [], target.context),
+      ]);
+      const target = selectSurveyTarget(flatten(await bidi.targets()));
+      if (!target) throw new Error('No offline active page');
+      return fn(bidi, target.context, { target, isIframe: target.type === 'iframe' });
     },
+    createLayaStatus: () => Object.assign(update => statuses.push(plain(update || {})), { flush: async () => {} }),
+    setInterval: callback => { heartbeat = callback; return { unref() {} }; },
+    clearInterval: () => { heartbeat = null; },
     tryExecuteFastPath: async () => ({ handled: false }),
     detectAndDismissStallModals: async () => {},
     harvestControls,
@@ -84,8 +97,60 @@ async function fixture(t, overrides = {}) {
   // Evaluate the actual loop with its imports injected; no browser/network side effects.
   const script = source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   vm.runInNewContext(`${script}\nthis.loop = { isSurveyOpen, getPageSignature, handleInterstitialIfAny, runAutonomousLoop };`, sandbox);
-  return { peer, bidi, loop: sandbox.loop, writes };
+  return { peer, bidi, loop: sandbox.loop, writes, statuses, heartbeat: () => heartbeat?.() };
 }
+
+
+
+await test('status reports consent, multi-question progress, dashboard URL and final balance', async t => {
+  let fixtureState;
+  let attempt = 0;
+  fixtureState = await fixture(t, {
+    tryExecuteFastPath: async () => {
+      if (attempt++ === 0) return { handled: true, action: 'consent_page_submitted' };
+      fixtureState.peer.contexts = [dashboard];
+      return { handled: true, action: 'multi_question_submitted', questionsAnswered: 3 };
+    },
+  });
+  fixtureState.peer.evaluateValue = expression => expression.includes('location.pathname') ? '/survey|Please answer this question' : null;
+  const result = await fixtureState.loop.runAutonomousLoop(port);
+  assert.equal(result.questionsAnswered, 3);
+  assert.ok(fixtureState.statuses.some(s => s.state === 'consent_page' && s.questions_answered === 0));
+  assert.ok(fixtureState.statuses.some(s => s.questions_answered === 3 && s.last_action === 'multi_question_submitted'));
+  assert.ok(fixtureState.statuses.some(s => s.current_question_text === 'Please answer this question'));
+  assert.ok(fixtureState.statuses.some(s => s.url === dashboard.url));
+  assert.equal(fixtureState.statuses.at(-1).state, 'completed');
+  assert.equal(fixtureState.statuses.at(-1).balance_sb, 5000);
+});
+
+await test('clean abort writes completed with a fresh final balance, without touching browser sessions', async t => {
+  const { loop, peer, statuses } = await fixture(t, { readSwagbucksBalance: async () => ({ raw: 4321 }) });
+  const result = await loop.runAutonomousLoop(port, { signal: AbortSignal.abort() });
+  assert.equal(result.completed, true);
+  assert.equal(statuses.at(-1).state, 'completed');
+  assert.equal(statuses.at(-1).balance_sb, 4321);
+  assert.equal(peer.commands.length, 0);
+});
+
+await test('heartbeat publishes while an action is pending and is stopped on completion', async t => {
+  let fixtureState;
+  let heartbeatPublished = false;
+  fixtureState = await fixture(t, {
+    tryExecuteFastPath: async () => {
+      const before = fixtureState.statuses.length;
+      fixtureState.heartbeat();
+      heartbeatPublished = fixtureState.statuses.length === before + 1;
+      fixtureState.peer.contexts = [dashboard];
+      return { handled: true, action: 'clicked radio' };
+    },
+  });
+  fixtureState.peer.evaluateValue = expression => expression.includes('location.pathname') ? '/survey|Question' : null;
+  await fixtureState.loop.runAutonomousLoop(port);
+  assert.equal(heartbeatPublished, true);
+  const count = fixtureState.statuses.length;
+  fixtureState.heartbeat();
+  assert.equal(fixtureState.statuses.length, count);
+});
 
 await test('loop imports only the native BiDi transport and emits no CDP command names', () => {
   assert.doesNotMatch(source, /withCDPSession|\/cdp\/json|Runtime\.evaluate|Page\.(navigate|getLayoutMetrics|captureScreenshot)|Input\.(dispatchMouseEvent|insertText)/);
