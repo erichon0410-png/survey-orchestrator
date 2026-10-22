@@ -13,6 +13,11 @@ console.log("[test] 1. getHarvestScript returns valid in-page extraction snippet
   assert.ok(script.includes("getBoundingClientRect"), "must compute coordinates");
 }
 
+console.log("[test] getHarvestScript compiles as valid JavaScript");
+{
+  assert.doesNotThrow(() => new Function(getHarvestScript()), "generated harvest script must compile");
+}
+
 console.log("[test] 2. harvestControls processes CDP evaluate result into structured controls");
 {
   const mockElements = [

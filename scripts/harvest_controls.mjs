@@ -392,7 +392,7 @@ export function getHarvestScript() {
 
   return {
     url: location.href,
-    isConsentPage: /\/consent\//i.test(location.href),
+    isConsentPage: /[/]consent[/]/i.test(location.href),
     question: extractQuestion(),
     controls: visibleControls,
     questionGroups,
