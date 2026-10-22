@@ -1203,6 +1203,12 @@ function evaluateTypedGroup(group, persona) {
     const positive = options.find(o => /^agree$|^satisfied$|^likely$/i.test(o.label || ''));
     if (positive) legacy = { canHandle: true, targetControl: positive, confidence: 0.9, reason: 'binary_opinion_scale' };
   }
+  // Multi-choice fallback: when no demographic/heuristic match fires, pick the
+  // first non-exclusive option so the question is answered rather than skipped.
+  if (!legacy.canHandle && (group.semanticType === 'multi_choice' || group.multiple)) {
+    const first = options.find(o => !o.exclusive);
+    if (first) legacy = { canHandle: true, targetControl: first, confidence: 0.75, reason: 'multi_choice_first_option_fallback' };
+  }
   if (legacy.canHandle && (group.semanticType === 'multi_choice' || group.multiple)) {
     let chosen = legacy.targetControls?.length ? [...legacy.targetControls] : [legacy.targetControl];
     const min = group.validationConstraints?.minSelections ?? (group.validationConstraints?.required ? 1 : 0);
