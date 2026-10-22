@@ -12,6 +12,9 @@ import { stealthClick, getVirtualCursorScript } from "./stealth_mouse.mjs";
 import { selectPageTarget, withBidiClient, createBidiSend, connectBidi } from "./cdp_readonly.mjs";
 import { isRewardPortalHost } from "./platform_lock.mjs";
 import { browserActions } from "./bidi_control.mjs";
+import { executeTypedAnswer } from "./typed_control_runner.mjs";
+import { answerMatchesState } from "./control_answers.mjs";
+export { executeTypedAnswer } from "./typed_control_runner.mjs";
 
 // Legacy injected send functions remain supported for existing callers and unit fixtures.
 // Real browser sessions always use BidiClient; no CDP socket is opened here.
@@ -230,6 +233,74 @@ export async function clickAndVerifyControl(client, ctrl, options = {}) {
   }
 }
 
+
+/** Typed pages use a fresh work queue so dependent questions cannot be skipped. */
+async function runTypedGroups(client, harvested, options, persona, enableNeuralLaya) {
+  const sleepFn = options.sleepFn || sleep;
+  const completed = new Map();
+  let questionsAnswered = 0;
+  let pacedMs = 0;
+  const decisions = [];
+  const answeredLabels = [];
+  for (let iteration = 0; iteration < 50; iteration++) {
+    const groups = (harvested.questionGroups || []).filter(g => g.isVisible !== false);
+    // A formerly answered question can become invalid when another answer changes it.
+    const pending = groups.filter(g => {
+      const prior = completed.get(g.questionGroupId);
+      return prior ? !answerMatchesState(g, prior) : !g.isComplete;
+    });
+    if (!pending.length) {
+      let nextClicked = false;
+      if (harvested.nextButton && !harvested.nextButton.disabled && options.allowSubmit !== false) {
+        if (options.pageStartTime && options.minPageDwellMs) {
+          const dwell = await enforcePageDwell(options.pageStartTime, options.minPageDwellMs, sleepFn);
+          pacedMs += dwell.remainingMs || 0;
+        }
+        const guard = await guardNextClick(client, { strict: true, context: options.context });
+        if (!guard.allow) return { handled: false, reason: guard.reason, scan: guard.scan, questionsAnswered };
+        await sleepFn(1500);
+        pacedMs += 1500;
+        await stealthClick(client, harvested.nextButton, options);
+        // Observe the resulting page too, but do not repeat a Next click here.
+        await harvestControls(client, { context: options.context });
+        nextClicked = true;
+      }
+      return { handled: true, action: nextClicked ? 'typed_answers_submitted' : 'typed_answers_verified',
+        decision: decisions.length === 1 ? decisions[0] : { type:'multi_question', count:questionsAnswered },
+        decisions, questionsAnswered, answeredLabels, optionClicked:answeredLabels.join(', '), nextClicked, pacedMs };
+    }
+    const group = pending[0];
+    if (!group.semanticType) return { handled: false, reason:'unsupported_question_group', questionsAnswered };
+    let decision = evaluateControls(group, persona);
+    if (!decision.canHandle && enableNeuralLaya) decision = await evaluateControlsNeural(group, persona, options);
+    if (!decision.canHandle || !decision.answer) {
+      console.log(`[fastpath] typed fallback semantic=${group.semanticType} widget=${group.widgetType} reason=${decision.reason}`);
+      return { handled:false, reason:decision.reason || 'needs_system2', questionsAnswered, remainingCount:pending.length };
+    }
+    console.log(`[fastpath] typed answer semantic=${group.semanticType} widget=${group.widgetType} type=${decision.answer.type}`);
+    const schedule = getPacingSchedule(group.title || '', group.options || [], options.pacingConfig || {});
+    const delay = Math.min(schedule.readingMs, 3000) + Math.min(schedule.preClickDwellMs, 1000);
+    await sleepFn(delay);
+    pacedMs += delay;
+    const result = await executeTypedAnswer(client, group, decision.answer, options);
+    if (!result.verified) return { handled:false, reason:result.reason || 'verification_failed', questionsAnswered };
+    harvested = result.harvested;
+    completed.set(group.questionGroupId, decision.answer);
+    decisions.push(decision);
+    answeredLabels.push(decision.answer.type === 'single'
+      ? group.options.find(o => o.optionId === decision.answer.optionId)?.label || decision.answer.optionId
+      : decision.answer.type === 'set' ? group.options.filter(o => decision.answer.optionIds.includes(o.optionId)).map(o => o.label).join(', ')
+      : String(decision.answer.value ?? 'matrix'));
+    questionsAnswered++;
+    const postDwell = Math.min(schedule.postClickDwellMs, 1000);
+    await sleepFn(postDwell);
+    pacedMs += postDwell;
+    // Re-read after post-action dwell to catch asynchronous dependencies/reverts.
+    harvested = await harvestControls(client, { context: options.context });
+  }
+  return { handled:false, reason:'dependent_question_limit', questionsAnswered };
+}
+
 /**
  * Runs fast-path decision and human-paced execution on an active BiDi session.
  *
@@ -259,6 +330,18 @@ async function runFastPath(client, options = {}) {
       handled: false,
       reason: "no_controls",
     };
+  }
+
+  // If local heuristic cannot handle it and neural Laya is enabled (Tier 2: Unsloth Studio Laya ~100ms)
+  const enableNeuralLaya = options.useNeuralLaya ?? (
+    options.fetchFn != null ||
+    process.env.SURVEY_NEURAL_LAYA === "1" ||
+    process.env.ENABLE_NEURAL_LAYA === "true" ||
+    (!options.send && process.env.SURVEY_NEURAL_LAYA !== "0")
+  );
+
+  if (harvested.questionGroups?.some(g => g.semanticType)) {
+    return runTypedGroups(client, harvested, options, persona, enableNeuralLaya);
   }
 
   // Consent pages have a deliberately simple layout: one answer control followed
@@ -291,14 +374,6 @@ async function runFastPath(client, options = {}) {
       pacedMs: consentDwell,
     };
   }
-
-  // If local heuristic cannot handle it and neural Laya is enabled (Tier 2: Unsloth Studio Laya ~100ms)
-  const enableNeuralLaya = options.useNeuralLaya ?? (
-    options.fetchFn != null ||
-    process.env.SURVEY_NEURAL_LAYA === "1" ||
-    process.env.ENABLE_NEURAL_LAYA === "true" ||
-    (!options.send && process.env.SURVEY_NEURAL_LAYA !== "0")
-  );
 
   // Multi-Question Page Fast-Path:
   // If multiple question groups exist on the page (e.g. SurveyGizmo, Qualtrics, Decipher),

@@ -5,6 +5,7 @@
 // call instead of serializing the full 25k-token accessibility tree.
 
 import { browserActions } from "./bidi_control.mjs";
+import { collectQuestionGroups } from "./control_metadata.mjs";
 
 /**
  * Returns a standalone JavaScript snippet that extracts actionable visible controls
@@ -14,6 +15,7 @@ export function getHarvestScript() {
   return `(() => {
   const elements = Array.from(document.querySelectorAll("a, button, input, select, textarea, [role]"));
   const visibleControls = [];
+  const controlElements = new Map();
 
   function getLabel(el) {
     if (el.getAttribute("aria-label")) return el.getAttribute("aria-label").trim();
@@ -134,36 +136,10 @@ export function getHarvestScript() {
     const safeCls = clsStr ? "." + clsStr.trim().split(/\\s+/).filter(c => c && !c.includes(":") && !c.includes("[") && !c.includes("]")).join(".") : "";
     const elSelector = safeId || safeName || safeCls;
 
-    if (disabled) {
-      if (isSubmitOrNext) {
-        visibleControls.push({
-          role: "button",
-          label: label || "Continue",
-          tag,
-          type,
-          id: el.id || "",
-          name: el.name || "",
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          left: Math.round(rect.left),
-          top: Math.round(rect.top),
-          w: Math.round(rect.width),
-          h: Math.round(rect.height),
-          isCenter: true,
-          checked,
-          value,
-          disabled: true,
-          selector: elSelector,
-          isSubmitOrNext: true,
-        });
-      }
-      continue;
-    }
-
     const x = Math.round(rect.left + rect.width / 2);
     const y = Math.round(rect.top + rect.height / 2);
 
-    visibleControls.push({
+    const control = {
       role,
       label,
       tag,
@@ -181,7 +157,10 @@ export function getHarvestScript() {
       value,
       selector: elSelector,
       isSubmitOrNext,
-    });
+      disabled: !!disabled,
+    };
+    visibleControls.push(control);
+    controlElements.set(control, el);
   }
 
   function extractQuestion() {
@@ -195,200 +174,9 @@ export function getHarvestScript() {
     return "";
   }
 
-  // Extract visible question groups (e.g. SurveyGizmo, Qualtrics, Decipher, HTML radio groups)
-  const questionGroups = [];
-  const radioMap = new Map();
-  const allRadios = Array.from(document.querySelectorAll('input[type=radio], [role="radio"]'));
-  for (const r of allRadios) {
-    const isAria = r.getAttribute("role") === "radio";
-    const gridRow = r.closest("tr, [role='row'], .cf-grid__row, .cf-desktop-grid__answer, [class*='grid__answer'], [class*='grid-row'], [class*='table-layout__row']");
-    const container = gridRow || r.closest("fieldset, .sg-question, .QuestionOuter, .cf-question, [class*='question-container'], [class*='question-wrapper']") || r.closest("[role='radiogroup']") || r.closest("form > div");
-    const name = r.name || (gridRow && r.id ? r.id.replace(/_[0-9]+_control$/, "").replace(/~[0-9]+$/, "") : (container && container.id ? container.id : (isAria ? (r.id ? r.id.replace(/_[0-9]+_control$/, "").replace(/~[0-9]+$/, "") : "aria_radiogroup") : "unnamed")));
-    if (!radioMap.has(name)) {
-      const isVis = container ? (window.getComputedStyle(container).display !== "none" && window.getComputedStyle(container).visibility !== "hidden" && container.getBoundingClientRect().height > 10) : true;
-      let title = "";
-      if (gridRow) {
-        const rowTitleEl = gridRow.querySelector('.cf-table-layout__row-header, .cf-grid__row-text, td:first-child, th, [class*="row-header"], [class*="row-text"]') || gridRow;
-        title = (rowTitleEl ? (rowTitleEl.innerText || rowTitleEl.textContent || "") : "").split('\\n')[0].replace(/Please select an answer\\.?/gi, "").trim().replace(/\\s+/g, " ");
-      }
-      if (!title) {
-        const titleEl = container ? (container.querySelector("legend, .sg-question-title, .cf-question__text, .cf-question__title, [class*='question-title'], [class*='question-text'], h1, h2, h3, h4") || container.closest(".cf-question, fieldset, form > div")?.querySelector("legend, .sg-question-title, .cf-question__text, .cf-question__title, [class*='question-title'], [class*='question-text'], h1, h2, h3, h4")) : null;
-        title = (titleEl ? (titleEl.innerText || titleEl.textContent || "") : "").replace(/This question is required\\.?/gi, "").trim().replace(/\\s+/g, " ");
-      }
-      radioMap.set(name, {
-        name,
-        title,
-        isVisible: isVis,
-        hasChecked: false,
-        options: []
-      });
-    }
-    const grp = radioMap.get(name);
-    const checked = !!r.checked || r.getAttribute("aria-checked") === "true";
-    if (checked) grp.hasChecked = true;
-    const lbl = (r.id ? document.querySelector('label[for="' + CSS.escape(r.id) + '"]') : null) || r.labels?.[0] || r.closest('label, .cf-list__item, li') || r;
-    let labelTxt = getLabel(r) || (r.closest(".cf-list__item, li, label, .cf-radio-wrapper")?.innerText || lbl?.innerText || lbl?.textContent || r.value || "").trim();
-    if (gridRow && grp.title && r.getAttribute("aria-label")) {
-      const stripped = r.getAttribute("aria-label").replace(grp.title, "").trim();
-      if (stripped && stripped.length < labelTxt.length) {
-        labelTxt = stripped;
-      }
-    }
-    const sel = r.id ? "#" + CSS.escape(r.id) : (lbl && lbl.getAttribute && lbl.getAttribute('for') ? 'label[for="' + CSS.escape(r.id) + '"]' : (r.name ? 'input[name="' + CSS.escape(r.name) + '"][value="' + CSS.escape(r.value) + '"]' : ""));
-    let rect = r.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0 || rect.left < 0) {
-      const parent = lbl || r.parentElement;
-      if (parent) rect = parent.getBoundingClientRect();
-    }
-    grp.options.push({
-      role: "radio",
-      type: "radio",
-      id: r.id,
-      name: r.name || name,
-      value: r.value || "",
-      checked,
-      label: labelTxt,
-      selector: sel,
-      x: Math.round(rect.left + rect.width / 2),
-      y: Math.round(rect.top + rect.height / 2),
-      w: Math.round(rect.width),
-      h: Math.round(rect.height),
-      isCenter: true,
-      isSubmitOrNext: false,
-    });
-  }
-
-  for (const grp of radioMap.values()) {
-    if (grp.isVisible && grp.options.length > 0) {
-      questionGroups.push(grp);
-    }
-  }
-
-  // Include standalone visible text inputs (e.g. Age, Zip code, DOB)
-  const allTextInputs = Array.from(document.querySelectorAll("input[type=text], input[type=number], input[type=tel], input:not([type])")).filter(inp => {
-    const s = window.getComputedStyle(inp);
-    if (s.display === "none" || s.visibility === "hidden" || inp.disabled) return false;
-    if (inp.name && inp.name.includes("other")) return false;
-    return true;
-  });
-
-  for (const inp of allTextInputs) {
-    const container = inp.closest("fieldset, .sg-question, .QuestionOuter, .cf-question, [class*='question-container'], [class*='question-wrapper']") || inp.closest("form > div");
-    const isVis = container ? (window.getComputedStyle(container).display !== "none" && window.getComputedStyle(container).visibility !== "hidden" && container.getBoundingClientRect().height > 10) : true;
-    if (!isVis) continue;
-    const titleEl = container ? container.querySelector("legend, .sg-question-title, .cf-question__text, .cf-question__title, [class*='question-title'], [class*='question-text'], h1, h2, h3, h4, label") : null;
-    let title = (titleEl ? (titleEl.innerText || titleEl.textContent || "") : "").replace(/This question is required\\.?/gi, "").trim().replace(/\\s+/g, " ");
-    let rect = inp.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      const parent = inp.parentElement;
-      if (parent) rect = parent.getBoundingClientRect();
-    }
-    const sel = inp.id ? "#" + CSS.escape(inp.id) : (inp.name ? 'input[name="' + CSS.escape(inp.name) + '"]' : "");
-    questionGroups.push({
-      name: inp.name || inp.id || "text_input",
-      title: title || extractQuestion(),
-      isVisible: true,
-      hasChecked: !!inp.value,
-      type: "text",
-      options: [{
-        role: "textbox",
-        tag: "input",
-        type: "text",
-        id: inp.id,
-        name: inp.name,
-        value: inp.value || "",
-        label: getLabel(inp) || title || "Text input",
-        selector: sel,
-        x: Math.round(rect.left + rect.width / 2),
-        y: Math.round(rect.top + rect.height / 2),
-        w: Math.round(rect.width),
-        h: Math.round(rect.height),
-        isCenter: true,
-        isSubmitOrNext: false,
-      }],
-    });
-  }
-
-  // Include visible select dropdowns (e.g. Age, State, Gender, Education)
-  const allSelects = Array.from(document.querySelectorAll("select")).filter(sel => {
-    const s = window.getComputedStyle(sel);
-    if (s.display === "none" || s.visibility === "hidden" || sel.disabled) return false;
-    return true;
-  });
-
-  for (const sel of allSelects) {
-    const container = sel.closest("fieldset, .sg-question, .QuestionOuter, [class*='question-container'], [class*='question-wrapper']") || sel.closest("form > div");
-    const isVis = container ? (window.getComputedStyle(container).display !== "none" && window.getComputedStyle(container).visibility !== "hidden" && container.getBoundingClientRect().height > 10) : true;
-    if (!isVis) continue;
-    const titleEl = container ? container.querySelector("legend, .sg-question-title, [class*='question-title'], h1, h2, h3, h4, label") : null;
-    let title = (titleEl ? (titleEl.innerText || titleEl.textContent || "") : (sel.getAttribute("aria-label") || "")).replace(/This question is required\.?/gi, "").trim().replace(/\\s+/g, " ");
-    let rect = sel.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      const parent = sel.parentElement;
-      if (parent) rect = parent.getBoundingClientRect();
-    }
-    const selCss = sel.id ? "#" + CSS.escape(sel.id) : (sel.name ? "select[name='" + CSS.escape(sel.name) + "']" : "select");
-    const optList = Array.from(sel.options).filter(o => o.value !== "" && o.value !== "-1" && !o.disabled).map(o => ({
-      role: "option",
-      type: "option",
-      tag: "option",
-      value: o.value,
-      label: (o.text || o.innerText || o.value).trim(),
-      selected: o.selected,
-      selector: selCss,
-      x: Math.round(rect.left + rect.width / 2),
-      y: Math.round(rect.top + rect.height / 2),
-      w: Math.round(rect.width),
-      h: Math.round(rect.height),
-      isCenter: true,
-      isSubmitOrNext: false,
-    }));
-
-    if (optList.length > 0) {
-      questionGroups.push({
-        name: sel.name || sel.id || "select_dropdown",
-        title: title || extractQuestion(),
-        isVisible: true,
-        hasChecked: !!sel.value && sel.value !== "" && sel.value !== "-1",
-        type: "select",
-        selector: selCss,
-        options: optList,
-      });
-
-      for (const opt of optList) {
-        visibleControls.push(opt);
-      }
-    }
-  }
-
-  const consentCheckboxes = [];
-  const allCheckboxes = Array.from(document.querySelectorAll('input[type="checkbox"]'));
-  for (const cb of allCheckboxes) {
-    const parent = cb.closest("label, div, p");
-    const parentText = (parent ? (parent.innerText || parent.textContent || "") : (cb.name || cb.id || "")).trim();
-    if (/consent|terms|privacy|agree|certify|confirm/i.test(parentText)) {
-      const lbl = (cb.id ? document.querySelector('label[for="' + CSS.escape(cb.id) + '"]') : null) || cb.labels?.[0] || parent;
-      let rect = cb.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) {
-        if (lbl) rect = lbl.getBoundingClientRect();
-      }
-      consentCheckboxes.push({
-        role: "checkbox",
-        type: "checkbox",
-        id: cb.id,
-        name: cb.name,
-        checked: cb.checked,
-        label: parentText.slice(0, 120),
-        selector: cb.id ? "#" + CSS.escape(cb.id) : (cb.name ? 'input[name="' + CSS.escape(cb.name) + '"]' : ""),
-        x: Math.round(rect.left + rect.width / 2),
-        y: Math.round(rect.top + rect.height / 2),
-        w: Math.round(rect.width),
-        h: Math.round(rect.height),
-        isCenter: true,
-        isSubmitOrNext: false,
-      });
-    }
-  }
+  // Add typed metadata without removing legacy coordinates, values or checked state.
+  const questionGroups = (${collectQuestionGroups.toString()})(controlElements, visibleControls, getLabel, extractQuestion);
+  const consentCheckboxes = visibleControls.filter(c => c.widgetType === "checkbox" && !c.disabled && /consent|terms|privacy|agree|certify|confirm/i.test(c.label || ""));
 
   return {
     url: location.href,
