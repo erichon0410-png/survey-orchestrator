@@ -30,20 +30,55 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
     // now: cached selectors, labels and coordinates can point at another question.
     const resolved = await actions.evaluate(`(() => {
       const id = ${JSON.stringify(id)};
+      const cached = ${JSON.stringify({ id:control.id, selector:control.selector, x:control.x, y:control.y })};
+      const diagnostics = { idFound:false, selectorMatches:0, labelMatches:0, coordinateHit:null,
+        inFrame:window !== window.top, iframeCount:document.querySelectorAll('iframe').length };
+      const fail = reason => ({ ok:false, reason, diagnostics });
+      if (typeof id !== 'string' || !id) return fail('option_target_not_found');
+      const sameIdentity = node => {
+        if (!node) return false;
+        if (node.id === id || (cached.id && node.id === cached.id)) return true;
+        try { return node.matches(id); } catch { return false; }
+      };
       let el = document.getElementById(id);
+      diagnostics.idFound = !!el;
       if (!el) {
-        try {
-          const matches = document.querySelectorAll(id);
-          if (matches.length === 1) el = matches[0];
-        } catch {}
+        for (const selector of new Set([id, cached.selector].filter(Boolean))) {
+          try {
+            const matches = document.querySelectorAll(selector);
+            diagnostics.selectorMatches += matches.length;
+            if (matches.length === 1 && sameIdentity(matches[0])) { el = matches[0]; break; }
+          } catch {}
+        }
       }
-      if (!el) return { ok:false, reason:'option_target_not_found' };
+      // Query explicit labels as well as the input, including IDs containing CSS
+      // punctuation. htmlFor equality avoids selector escaping/quoting mistakes.
+      const labels = Array.from(document.querySelectorAll('label[for]')).filter(label =>
+        label.htmlFor === id || (cached.id && label.htmlFor === cached.id));
+      diagnostics.labelMatches = labels.length;
+      if (!el) el = labels.map(label => label.control).find(sameIdentity);
+      let coordinateFallback = false;
+      if (!el && Number.isFinite(cached.x) && Number.isFinite(cached.y)
+          && cached.x >= 0 && cached.y >= 0 && cached.x < innerWidth && cached.y < innerHeight) {
+        const hit = document.elementFromPoint(cached.x, cached.y);
+        diagnostics.coordinateHit = hit?.tagName || null;
+        const label = hit?.closest('label');
+        const candidates = [hit, label?.control, hit?.closest('input, [role="checkbox"], [role="radio"]'),
+          ...Array.from(hit?.querySelectorAll('input, [role="checkbox"], [role="radio"]') || [])];
+        el = candidates.find(sameIdentity);
+        coordinateFallback = !!el;
+      }
+      if (!el) return fail('option_target_not_found');
       if (el.disabled || el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') {
-        return { ok:false, reason:'option_missing_or_disabled' };
+        return fail('option_missing_or_disabled');
       }
       const checked = !!(el.checked || el.selected) || el.getAttribute('aria-checked') === 'true'
         || (typeof el.className === 'string' && ['answerClick', 'cf-selected', 'answer--click'].some(c => el.className.includes(c)));
-      if (checked === ${JSON.stringify(desired)}) return { ok:true, checked };
+      if (checked === ${JSON.stringify(desired)}) return { ok:true, checked, coordinateFallback, diagnostics };
+      // Never click stale coordinates blindly: the hit must still resolve to the
+      // canonical choice and pass live disabled/checked checks above.
+      if (coordinateFallback) return { ok:true, checked, coordinateFallback, diagnostics,
+        box:{ x:cached.x, y:cached.y, w:0, h:0, isCenter:true } };
       const visible = node => {
         const r = node.getBoundingClientRect();
         const style = getComputedStyle(node);
@@ -55,18 +90,24 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
       // Styled native choices may be offscreen, transparent, or 1px wide. Their
       // live label/container is the pointer target, not the hidden input's box.
       if (!visible(el) || initial.width <= 10 || initial.height <= 10 || initial.left < 0 || initial.top < 0) {
-        const candidates = [...(el.labels || []), el.closest("label, .clickableCell, .fir-choice, [class*='option'], [class*='choice'], [class*='item'], [class*='card-outer']")];
+        const candidates = [...(el.labels || []), ...labels, el.closest("label, .clickableCell, .fir-choice, [class*='option'], [class*='choice'], [class*='item'], [class*='card-outer']")];
         target = candidates.find(node => node && visible(node)) || el;
       }
-      if (!visible(target)) return { ok:false, reason:'option_target_not_visible' };
+      if (!visible(target)) return fail('option_target_not_visible');
       target.scrollIntoView({ behavior:'instant', block:'center', inline:'center' });
-      if (!el.isConnected || !target.isConnected) return { ok:false, reason:'option_target_not_found' };
+      if (!el.isConnected || !target.isConnected) return fail('option_target_not_found');
       const r = target.getBoundingClientRect();
       const left = Math.max(0, r.left), top = Math.max(0, r.top);
       const right = Math.min(innerWidth, r.right), bottom = Math.min(innerHeight, r.bottom);
-      if (right <= left || bottom <= top) return { ok:false, reason:'option_target_not_visible' };
+      if (right <= left || bottom <= top) return fail('option_target_not_visible');
       return { ok:true, checked, box:{ x:left, y:top, w:right - left, h:bottom - top, isCenter:false } };
     })()`);
+    if (!resolved?.ok || resolved.coordinateFallback) {
+      (options.logFn || console.log)(`[typed-controls] ${resolved?.coordinateFallback ? 'coordinate_fallback' : 'resolution_failed'} ${JSON.stringify({
+        context:options.context ?? null, optionId:id ?? null, selector:control.selector ?? null,
+        reason:resolved?.reason ?? null, diagnostics:resolved?.diagnostics ?? null,
+      })}`);
+    }
     if (!resolved?.ok) throw new Error(resolved?.reason || 'option_target_not_found');
     // Bare viewport points bypass stealthClick's fuzzy label/elementFromPoint
     // retargeting. Keep the trusted pointer path and verify framework state below.

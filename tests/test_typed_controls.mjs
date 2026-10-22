@@ -5,6 +5,7 @@ import { getHarvestScript, harvestControls } from '../scripts/harvest_controls.m
 import { evaluateControls, evaluateControlsNeural } from '../scripts/system1_decision.mjs';
 import * as runner from '../scripts/system1_runner.mjs';
 import { getVirtualCursorScript, stealthClick, stealthMove } from '../scripts/stealth_mouse.mjs';
+import { decodeRemoteValue } from '../scripts/bidi_control.mjs';
 
 let browser;
 let page;
@@ -276,6 +277,42 @@ test('typed click measures the visible label for a visually hidden input after r
   assert.equal(result.verified, true, result.reason);
   assert.equal(await page.isChecked('#alpha'), true);
 });
+test('typed click queries explicit labels when native label association is unavailable', async () => {
+  const h = await load(`<fieldset id="explicit"><legend>Choose a quadrant</legend>
+    <label for="alpha" style="display:block;width:220px;height:40px">Alpha</label>
+    <input id="alpha" type="checkbox" style="display:none"></fieldset>`);
+  const g = groupFor(h, 'multi_choice');
+  await page.evaluate(() => Object.defineProperty(document.getElementById('alpha'), 'labels', { value:[] }));
+  const result = await runner.executeTypedAnswer(client, g, { type:'set', optionIds:['alpha'] }, opts);
+  assert.equal(result.verified, true, result.reason);
+  assert.equal(await page.isChecked('#alpha'), true);
+});
+
+test('typed click uses a guarded coordinate fallback and logs failed identity queries', async () => {
+  const h = await load(`<fieldset id="fallback"><legend>Choose a quadrant</legend>
+    <input id="alpha" type="checkbox" style="display:none">
+    <label for="alpha" style="display:block;width:220px;height:40px">Alpha</label></fieldset>`);
+  const g = groupFor(h, 'multi_choice');
+  const logs = [];
+  // Model identity selectors becoming unavailable while the harvested point is
+  // still on the same label. Its native .control link remains authoritative.
+  const fallbackClient = { ...client, evaluate: async (expression, context) => {
+    if (!expression.includes('const id =')) return client.evaluate(expression, context);
+    return page.evaluate(`(() => {
+      const byId = document.getElementById.bind(document);
+      const query = document.querySelectorAll.bind(document);
+      document.getElementById = id => id === 'alpha' ? null : byId(id);
+      document.querySelectorAll = selector => ['alpha', '#alpha', 'label[for]'].includes(selector) ? [] : query(selector);
+      try { return ${expression}; }
+      finally { document.getElementById = byId; document.querySelectorAll = query; }
+    })()`);
+  } };
+  const result = await runner.executeTypedAnswer(fallbackClient, g, { type:'set', optionIds:['alpha'] }, { ...opts, logFn:line => logs.push(line) });
+  assert.equal(result.verified, true, result.reason);
+  assert.equal(await page.isChecked('#alpha'), true);
+  assert.ok(logs.some(line => line.includes('coordinate_fallback') && line.includes('alpha') && line.includes('fixture')));
+});
+
 test('typed click rejects a removed control without falling back to its stale coordinates or label', async () => {
   const h = await load(choicePage);
   const g = groupFor(h, 'single_choice');
@@ -286,10 +323,18 @@ test('typed click rejects a removed control without falling back to its stale co
     window.replacementClicks = 0;
     document.getElementById('replacement').onclick = () => window.replacementClicks++;
   });
-  const result = await runner.executeTypedAnswer(client, g, { type:'single', optionId:control.optionId }, opts);
+  const logs = [];
+  const result = await runner.executeTypedAnswer(client, g, { type:'single', optionId:control.optionId }, { ...opts, logFn:line => logs.push(line) });
   assert.equal(result.verified, false);
   assert.match(result.reason, /option_target_not_found/);
   assert.equal(await page.evaluate(() => window.replacementClicks), 0);
+  const diagnostic = JSON.parse(logs.find(line => line.startsWith('[typed-controls] resolution_failed ')).split('resolution_failed ')[1]);
+  assert.equal(diagnostic.context, 'fixture');
+  assert.equal(diagnostic.optionId, 'female');
+  assert.equal(diagnostic.selector, '#female');
+  assert.equal(diagnostic.diagnostics.idFound, false);
+  assert.equal(diagnostic.diagnostics.coordinateHit, 'BUTTON');
+  assert.equal(diagnostic.diagnostics.inFrame, false);
 });
 test('typed click checks live disabled state instead of trusting the harvested state', async () => {
   const h = await load(choicePage);
@@ -415,5 +460,45 @@ for (const widget of ['radio', 'checkbox']) {
     assert.equal(h.diagnostics.labelFallbackCount, 2);
   });
 }
+
+test('BiDi harvest preserves option IDs and clicks the visible label of a hidden native input', async () => {
+  await load(`<style>input { display:none; } label { display:block; width:240px; height:40px; }</style>
+    <main id="prescreener"><h3>Choose an option</h3>
+      <input id="alpha" name="q" type="checkbox"><label for="alpha">Alpha</label>
+      <input id="beta" name="q" type="checkbox"><label for="beta">Beta</label>
+    </main>`);
+  // Firefox BiDi serializes duplicate objects as internalId-only references.
+  // Encode inside the page so Playwright cannot erase object identity first.
+  const bidiClient = { ...client, evaluate: async (expression, context) => {
+    assert.equal(context, 'fixture');
+    const remote = await page.evaluate(`(() => {
+      const seen = new Map();
+      function encode(value) {
+        if (value === null) return { type:'null' };
+        if (typeof value !== 'object') return { type:typeof value, value };
+        if (seen.has(value)) return { type:Array.isArray(value) ? 'array' : 'object', internalId:seen.get(value) };
+        const internalId = String(seen.size);
+        seen.set(value, internalId);
+        return Array.isArray(value) ? { type:'array', internalId, value:value.map(encode) }
+          : { type:'object', internalId, value:Object.entries(value).map(([key, item]) => [key, encode(item)]) };
+      }
+      return encode(${expression});
+    })()`);
+    return decodeRemoteValue(remote);
+  } };
+  const h = await harvestControls(bidiClient, opts);
+  const g = groupFor(h, 'multi_choice');
+  assert.deepEqual(g.options.map(o => o.optionId), ['alpha', 'beta'], 'reference-only options must not lose their IDs');
+  assert.equal(h.diagnostics.labelFallbackCount, 2);
+  const hits = [];
+  await page.exposeFunction('recordLabelHit', tag => hits.push(tag));
+  await page.evaluate(() => document.addEventListener('click', event => {
+    if (event.isTrusted) window.recordLabelHit(event.target.tagName);
+  }, { once:true }));
+  const result = await runner.executeTypedAnswer(bidiClient, g, { type:'set', optionIds:['alpha'] }, opts);
+  assert.equal(result.verified, true, result.reason);
+  assert.equal(await page.isChecked('#alpha'), true);
+  assert.deepEqual(hits, ['LABEL'], 'trusted pointer must land on the visible label, not the hidden input');
+});
 
 test('generated harvester compiles', () => {assert.doesNotThrow(()=>new Function(getHarvestScript()));});

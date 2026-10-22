@@ -189,7 +189,7 @@ export function getHarvestScript() {
   const questionGroups = (${collectQuestionGroups.toString()})(controlElements, visibleControls, getLabel, extractQuestion);
   const consentCheckboxes = visibleControls.filter(c => c.widgetType === "checkbox" && !c.disabled && /consent|terms|privacy|agree|certify|confirm/i.test(c.label || ""));
 
-  return {
+  const snapshot = {
     url: location.href,
     isConsentPage: /[/]consent[/]/i.test(location.href),
     question: extractQuestion(),
@@ -198,6 +198,11 @@ export function getHarvestScript() {
     consentCheckboxes,
     diagnostics: { ...diagnostics, visibleCount: visibleControls.length, questionGroupCount: questionGroups.length }
   };
+  // Options, matrix rows and consent lists reuse controls in memory. Firefox BiDi
+  // emits internalId-only references for those aliases; our value decoder would
+  // see empty objects and lose optionId. Return a plain value tree instead, while
+  // keeping the legacy evaluate result shape and all targeting metadata intact.
+  return JSON.parse(JSON.stringify(snapshot));
 })()`;
 }
 
