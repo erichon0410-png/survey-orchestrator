@@ -2,7 +2,8 @@ import { withBidiSession } from "./system1_runner.mjs";
 
 export async function readSwagbucksBalance(port = 3014) {
   return await withBidiSession(port, { match: "swagbucks" }, async (bidi, context) => {
-    const res = await bidi.evaluate(String.raw`(() => {
+    const expression = String.raw`(() => {
+        if (!/(^|\.)swagbucks\.com$/i.test(location.hostname) || document.readyState === "loading") return null;
         const selList = [
           ".toggler_balanceNumber__2bB8k",
           ".toggler_balanceNumber__Wb1N_",
@@ -18,8 +19,11 @@ export async function readSwagbucksBalance(port = 3014) {
             if (raw) return { raw: parseInt(raw, 10), text: el.innerText.trim(), selector: sel };
           }
         }
+        // A navigating document may not have a body yet.
+        const body = document.body;
+        if (!body) return null;
         // Fallback: search for numbers near 'SB'
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
         let node;
         while ((node = walker.nextNode())) {
           const txt = node.nodeValue.trim();
@@ -29,8 +33,14 @@ export async function readSwagbucksBalance(port = 3014) {
           }
         }
         return null;
-      })()`, context);
-    return res || null;
+      })()`;
+    // Returning from a survey can leave /home mid-navigation or awaiting hydration.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const res = await bidi.evaluate(expression, context);
+      if (res) return res;
+      if (attempt < 4) await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    return null;
   });
 }
 
