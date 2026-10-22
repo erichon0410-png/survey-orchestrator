@@ -111,10 +111,12 @@ export function generateBezierTrajectory(p0, p1, options = {}) {
  */
 export function getVirtualCursorScript() {
   return `() => {
-    if (window.__codex_cursor_installed) return;
-    window.__codex_cursor_installed = true;
-    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-    Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
+    // The page may replace the overlay DOM while the window/listeners survive.
+    // Installation state must not prevent recreating a removed cursor.
+    if (!window.__codex_cursor_installed) {
+      try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); } catch {}
+      try { Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] }); } catch {}
+    }
 
     function initCursor() {
       if (!document.body) {
@@ -149,11 +151,18 @@ export function getVirtualCursorScript() {
         <div id="codex-cursor-ripple" style="position:absolute;top:0;left:0;width:24px;height:24px;border:2px solid #ff3344;border-radius:50%;opacity:0;pointer-events:none;transform:scale(0.5);transition:transform 0.25s ease-out, opacity 0.25s ease-out;"></div>
       \`;
 
+      const pos = window.__codex_cursor_position || { x: -100, y: -100 };
+      cursor.style.transform = \`translate3d(\${pos.x}px, \${pos.y}px, 0)\`;
       host.appendChild(cursor);
       document.body.appendChild(host);
 
+      if (window.__codex_cursor_installed) return;
+      window.__codex_cursor_installed = true;
       window.addEventListener('mousemove', (e) => {
-        cursor.style.transform = \`translate3d(\${e.clientX}px, \${e.clientY}px, 0)\`;
+        window.__codex_cursor_position = { x: e.clientX, y: e.clientY };
+        if (!document.getElementById('codex-virtual-cursor')) initCursor();
+        const activeCursor = document.getElementById('codex-virtual-cursor');
+        if (activeCursor) activeCursor.style.transform = \`translate3d(\${e.clientX}px, \${e.clientY}px, 0)\`;
       }, { passive: true, capture: true });
 
       window.addEventListener('mousedown', () => {
@@ -220,6 +229,9 @@ export async function injectVirtualCursor(client, options = {}) {
  */
 export async function stealthMove(client, targetPos, options = {}) {
   const browser = browserActions(client, options.context);
+  // Injected clients and frame contexts bypass the runner's top-level preload.
+  // Repair the overlay in this document without registering another preload.
+  try { await browser.evaluate(`(${getVirtualCursorScript()})()`); } catch {}
   const startPos = options.lastPos || currentCursorPos;
   const trajectory = generateBezierTrajectory(startPos, targetPos, options);
 
@@ -249,7 +261,11 @@ export async function stealthClick(client, target, options = {}) {
   const targetX = typeof target === "object" && typeof target?.x === "number" ? target.x : null;
   const targetY = typeof target === "object" && typeof target?.y === "number" ? target.y : null;
 
-  if (targetSelector || targetLabel || (targetX !== null && targetY !== null && typeof target === "object")) {
+  // A bare {x,y} is already a viewport point, not a request to recenter whatever
+  // element happens to be underneath (which may be a page-sized background).
+  const coordinateOnly = targetX !== null && targetY !== null && !targetSelector && !targetLabel
+    && target.w === undefined && target.h === undefined;
+  if (!coordinateOnly && (targetSelector || targetLabel || (targetX !== null && targetY !== null && typeof target === "object"))) {
     try {
       const info = await browser.evaluate(`(() => {
           let el = null;

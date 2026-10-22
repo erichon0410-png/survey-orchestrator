@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import { getHarvestScript, harvestControls } from '../scripts/harvest_controls.mjs';
 import { evaluateControls, evaluateControlsNeural } from '../scripts/system1_decision.mjs';
 import * as runner from '../scripts/system1_runner.mjs';
+import { getVirtualCursorScript, stealthClick, stealthMove } from '../scripts/stealth_mouse.mjs';
 
 let browser;
 let page;
@@ -190,5 +191,39 @@ test('typed action handler validates before touching the page and reports unsupp
   const h2=await load('<div id="custom" role="slider" aria-valuemin="0" aria-valuemax="10" aria-valuenow="0" tabindex="0">Custom</div>');
   const custom=await runner.executeTypedAnswer(client,groupFor(h2,'slider'),{type:'number',value:8},opts);
   assert.equal(custom.verified,false);
+});
+test('coordinate-only click keeps its exact viewport point instead of centering the background element', async () => {
+  await page.goto('about:blank');
+  await load('<style>body { margin:0; min-height:4000px; }</style><main style="height:3000px"></main>');
+  const target = { x: 250, y: 200 };
+  const result = await stealthClick(client, target, opts);
+  assert.deepEqual({ x: result.x, y: result.y }, target);
+  assert.equal(await page.locator('#codex-virtual-cursor').count(), 1, 'movement installs the cursor for injected clients too');
+  assert.equal(await page.evaluate(() => scrollY), 0, 'raw viewport points must not scroll or retarget their background');
+});
+test('cursor overlay recovers after DOM replacement and repeated injection without stale listeners', async () => {
+  await page.goto('about:blank');
+  await load('<main>Question one</main>');
+  const inject = () => page.evaluate(`(${getVirtualCursorScript()})()`);
+  await inject();
+  await stealthMove(client, { x: 240, y: 180 }, opts);
+  await page.evaluate(() => { document.body.innerHTML = '<main>Question two</main>'; });
+  await inject();
+  await inject();
+  await stealthMove(client, { x: 260, y: 210 }, opts);
+  assert.equal(await page.locator('#codex-virtual-cursor').count(), 1);
+  await page.waitForFunction(() => {
+    const r = document.getElementById('codex-virtual-cursor')?.getBoundingClientRect();
+    return r && Math.abs(r.x - 260) < 1 && Math.abs(r.y - 210) < 1;
+  });
+  const state = await page.evaluate(() => {
+    const cursor = document.getElementById('codex-virtual-cursor');
+    const style = getComputedStyle(cursor);
+    const r = cursor.getBoundingClientRect();
+    return { display:style.display, visibility:style.visibility, inViewport:r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight };
+  });
+  assert.notEqual(state.display, 'none');
+  assert.equal(state.visibility, 'visible');
+  assert.equal(state.inViewport, true);
 });
 test('generated harvester compiles', () => {assert.doesNotThrow(()=>new Function(getHarvestScript()));});
