@@ -1,5 +1,5 @@
 import { harvestControls } from './harvest_controls.mjs';
-import { stealthClick } from './stealth_mouse.mjs';
+import { calculateJitter, stealthClick } from './stealth_mouse.mjs';
 import { browserActions } from './bidi_control.mjs';
 import { answerMatchesState, validateTypedAnswer } from './control_answers.mjs';
 
@@ -25,8 +25,55 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
     const current = find(unit);
     const control = current?.options.find(o => o.optionId === id);
     if (!control || control.disabled) throw new Error('option_missing_or_disabled');
-    if (!!(control.checked || control.selected) === desired) return;
-    await stealthClick(client, control, options);
+    // optionId is the literal DOM ID, or a unique CSS path for ID-less controls
+    // (see collectQuestionGroups). Resolve that identity in the selected context
+    // now: cached selectors, labels and coordinates can point at another question.
+    const resolved = await actions.evaluate(`(() => {
+      const id = ${JSON.stringify(id)};
+      let el = document.getElementById(id);
+      if (!el) {
+        try {
+          const matches = document.querySelectorAll(id);
+          if (matches.length === 1) el = matches[0];
+        } catch {}
+      }
+      if (!el) return { ok:false, reason:'option_target_not_found' };
+      if (el.disabled || el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') {
+        return { ok:false, reason:'option_missing_or_disabled' };
+      }
+      const checked = !!(el.checked || el.selected) || el.getAttribute('aria-checked') === 'true'
+        || (typeof el.className === 'string' && ['answerClick', 'cf-selected', 'answer--click'].some(c => el.className.includes(c)));
+      if (checked === ${JSON.stringify(desired)}) return { ok:true, checked };
+      const visible = node => {
+        const r = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        return r.width > 0 && r.height > 0 && style.display !== 'none'
+          && style.visibility !== 'hidden' && style.opacity !== '0';
+      };
+      let target = el;
+      const initial = el.getBoundingClientRect();
+      // Styled native choices may be offscreen, transparent, or 1px wide. Their
+      // live label/container is the pointer target, not the hidden input's box.
+      if (!visible(el) || initial.width <= 10 || initial.height <= 10 || initial.left < 0 || initial.top < 0) {
+        const candidates = [...(el.labels || []), el.closest("label, .clickableCell, .fir-choice, [class*='option'], [class*='choice'], [class*='item'], [class*='card-outer']")];
+        target = candidates.find(node => node && visible(node)) || el;
+      }
+      if (!visible(target)) return { ok:false, reason:'option_target_not_visible' };
+      target.scrollIntoView({ behavior:'instant', block:'center', inline:'center' });
+      if (!el.isConnected || !target.isConnected) return { ok:false, reason:'option_target_not_found' };
+      const r = target.getBoundingClientRect();
+      const left = Math.max(0, r.left), top = Math.max(0, r.top);
+      const right = Math.min(innerWidth, r.right), bottom = Math.min(innerHeight, r.bottom);
+      if (right <= left || bottom <= top) return { ok:false, reason:'option_target_not_visible' };
+      return { ok:true, checked, box:{ x:left, y:top, w:right - left, h:bottom - top, isCenter:false } };
+    })()`);
+    if (!resolved?.ok) throw new Error(resolved?.reason || 'option_target_not_found');
+    // Bare viewport points bypass stealthClick's fuzzy label/elementFromPoint
+    // retargeting. Keep the trusted pointer path and verify framework state below.
+    if (resolved.checked !== desired) {
+      const target = calculateJitter(resolved.box, options.jitterFactor ?? 0.4);
+      await stealthClick(client, target, options);
+    }
     await readBack();
     const observed = find(unit)?.options.find(o => o.optionId === id);
     if (!observed || !!(observed.checked || observed.selected) !== desired) throw new Error('verification_failed:checked_state');

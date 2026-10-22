@@ -226,4 +226,122 @@ test('cursor overlay recovers after DOM replacement and repeated injection witho
   assert.equal(state.visibility, 'visible');
   assert.equal(state.inViewport, true);
 });
+
+for (const widget of ['radio', 'checkbox']) {
+  for (const geometry of ['missing', 'stale']) {
+    test(`typed ${widget} resolves ${geometry} coordinates and a stale selector at click time`, async () => {
+      const h = await load(`<fieldset id="other"><legend>Other question</legend>
+        <label><input id="decoy" type="${widget}" name="other" value="same">Same label</label></fieldset>
+        <fieldset id="target"><legend>Target question</legend>
+        <label><input id="answer" type="${widget}" name="target" value="same">Same label</label></fieldset>`);
+      const g = h.questionGroups.find(group => group.options.some(o => o.id === 'answer'));
+      const control = g.options[0];
+      // Preserve the semantic option ID, but lose cached targeting metadata.
+      control.selector = '#removed-by-rerender';
+      delete control.id;
+      if (geometry === 'missing') { delete control.x; delete control.y; }
+      else { control.x = h.controls.find(o => o.id === 'decoy').x; control.y = h.controls.find(o => o.id === 'decoy').y; }
+      // Replace the input and move it after the harvest, as a prescreener SPA does.
+      await page.evaluate(() => {
+        const target = document.getElementById('target');
+        target.innerHTML = target.innerHTML;
+        target.style.marginTop = '900px';
+      });
+      const answer = widget === 'radio' ? { type:'single', optionId:control.optionId }
+        : { type:'set', optionIds:[control.optionId] };
+      const result = await runner.executeTypedAnswer(client, g, answer, opts);
+      assert.equal(result.verified, true, result.reason);
+      assert.equal(await page.isChecked('#answer'), true);
+      assert.equal(await page.isChecked('#decoy'), false, 'same-label controls in other groups must not be clicked');
+    });
+  }
+}
+test('typed click resolves a selector-based option ID when cached coordinates and selector are missing', async () => {
+  const h = await load('<fieldset id="no-id"><legend>Choose a quadrant</legend><label><input type="radio" name="quadrant" value="alpha">Alpha</label></fieldset>');
+  const g = groupFor(h, 'single_choice');
+  const control = g.options[0];
+  delete control.selector;
+  delete control.x;
+  delete control.y;
+  control.label = '';
+  const result = await runner.executeTypedAnswer(client, g, { type:'single', optionId:control.optionId }, opts);
+  assert.equal(result.verified, true, result.reason);
+  assert.equal(await page.isChecked('input'), true);
+});
+test('typed click measures the visible label for a visually hidden input after re-render', async () => {
+  const h = await load('<fieldset id="hidden"><legend>Choose a quadrant</legend><label for="alpha" style="display:block;width:200px;height:30px">Alpha</label><input id="alpha" type="checkbox" name="q"></fieldset>');
+  const g = groupFor(h, 'multi_choice');
+  await page.evaluate(() => { document.getElementById('alpha').style.cssText = 'position:absolute;left:-9999px;width:1px;height:1px'; });
+  const result = await runner.executeTypedAnswer(client, g, { type:'set', optionIds:['alpha'] }, opts);
+  assert.equal(result.verified, true, result.reason);
+  assert.equal(await page.isChecked('#alpha'), true);
+});
+test('typed click rejects a removed control without falling back to its stale coordinates or label', async () => {
+  const h = await load(choicePage);
+  const g = groupFor(h, 'single_choice');
+  const control = g.options.find(o => o.id === 'female');
+  await page.evaluate(() => {
+    const old = document.getElementById('female');
+    old.outerHTML = '<button id="replacement">Female</button>';
+    window.replacementClicks = 0;
+    document.getElementById('replacement').onclick = () => window.replacementClicks++;
+  });
+  const result = await runner.executeTypedAnswer(client, g, { type:'single', optionId:control.optionId }, opts);
+  assert.equal(result.verified, false);
+  assert.match(result.reason, /option_target_not_found/);
+  assert.equal(await page.evaluate(() => window.replacementClicks), 0);
+});
+test('typed click checks live disabled state instead of trusting the harvested state', async () => {
+  const h = await load(choicePage);
+  const g = groupFor(h, 'single_choice');
+  await page.evaluate(() => { document.getElementById('female').disabled = true; });
+  const result = await runner.executeTypedAnswer(client, g, { type:'single', optionId:'female' }, opts);
+  assert.equal(result.verified, false);
+  assert.match(result.reason, /option_missing_or_disabled/);
+  assert.equal(await page.isChecked('#female'), false);
+});
+test('typed click reads live checked state to avoid toggling an option selected after harvest', async () => {
+  const h = await load('<fieldset id="live"><legend>Choose a quadrant</legend><label><input id="alpha" type="checkbox">Alpha</label></fieldset>');
+  const g = groupFor(h, 'multi_choice');
+  await page.evaluate(() => { document.getElementById('alpha').checked = true; window.optionClicks = 0; document.getElementById('alpha').onclick = () => window.optionClicks++; });
+  const result = await runner.executeTypedAnswer(client, g, { type:'set', optionIds:['alpha'] }, opts);
+  assert.equal(result.verified, true, result.reason);
+  assert.equal(await page.evaluate(() => window.optionClicks), 0);
+});
+
+test('typed live targeting retains configured jitter inside the freshly measured box', async () => {
+  const h = await load('<fieldset id="jitter"><legend>Choose a quadrant</legend><label style="display:block;width:400px;height:80px"><input id="alpha" type="checkbox" style="position:absolute;left:-9999px">Alpha</label></fieldset>');
+  const g = groupFor(h, 'multi_choice');
+  const moves = [];
+  const trackedClient = { ...client, pointerMove: async (x, y) => { moves.push({x, y}); await page.mouse.move(x, y); } };
+  const bounds = await page.locator('label').boundingBox();
+  const random = Math.random;
+  let result;
+  try {
+    Math.random = () => 0.5;
+    result = await runner.executeTypedAnswer(trackedClient, g, { type:'set', optionIds:['alpha'] }, { ...opts, jitterFactor:0.4 });
+  } finally { Math.random = random; }
+  assert.equal(result.verified, true, result.reason);
+  const clicked = moves.at(-1);
+  assert.notEqual(clicked.x, Math.floor(bounds.x + bounds.width / 2), 'jitter must not be lost when normalizing to a bare viewport point');
+  assert.ok(clicked.x >= bounds.x && clicked.x < bounds.x + bounds.width);
+  assert.ok(clicked.y >= bounds.y && clicked.y < bounds.y + bounds.height);
+});
+test('typed live targeting keeps the legacy injected-send path working', async () => {
+  const h = await load(choicePage);
+  const g = groupFor(h, 'single_choice');
+  const send = async (method, params) => {
+    if (method === 'Runtime.evaluate') return { result:{ value:await page.evaluate(params.expression) } };
+    if (method === 'Input.dispatchMouseEvent') {
+      if (params.type === 'mouseMoved') await page.mouse.move(params.x, params.y);
+      else if (params.type === 'mousePressed') await page.mouse.down();
+      else if (params.type === 'mouseReleased') await page.mouse.up();
+    } else assert.equal(method, 'Page.bringToFront');
+    return {};
+  };
+  const result = await runner.executeTypedAnswer(send, g, { type:'single', optionId:'female' }, opts);
+  assert.equal(result.verified, true, result.reason);
+  assert.equal(await page.isChecked('#female'), true);
+});
+
 test('generated harvester compiles', () => {assert.doesNotThrow(()=>new Function(getHarvestScript()));});
