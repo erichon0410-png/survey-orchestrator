@@ -8,6 +8,8 @@ import { BidiClient } from '../scripts/bidi_control.mjs';
 import { selectSurveyTarget } from '../scripts/system1_runner.mjs';
 import { harvestControls } from '../scripts/harvest_controls.mjs';
 import { stealthClick } from '../scripts/stealth_mouse.mjs';
+import { groundPage } from '../scripts/vision_grounder.mjs';
+import http from 'node:http';
 
 const source = fs.readFileSync(new URL('../scripts/autonomous_survey_loop.mjs', import.meta.url), 'utf8');
 const port = 39199; // In-memory peer only; never connect to live canaries.
@@ -85,7 +87,8 @@ async function fixture(t, overrides = {}) {
     }),
     shouldUseVision: () => false,
     captureAndGround: () => { throw new Error('Legacy screenshot path is forbidden'); },
-    vocaelaGround: async ({ screenshot }) => {
+    groundPage: async (client, context) => {
+      const screenshot = Buffer.from(await client.screenshot(context), 'base64');
       assert.equal(screenshot.toString(), 'offline screenshot');
       return { action: 'click', coordinate: [0.25, 0.5] };
     },
@@ -253,4 +256,35 @@ await test('vision fallback uses native screenshot, viewport evaluation, click a
   const typing = peer.commands.find(c => c.method === 'input.performActions' && c.params.actions[0].type === 'key');
   assert.equal(typing.params.context, 'survey');
   assert.equal(typing.params.actions[0].actions.filter(a => a.type === 'keyDown').map(a => a.value).join(''), 'Yes');
+});
+
+await test('unhandled fastpath clicks harvested coordinates when the vision endpoint is unavailable', async t => {
+  const server = http.createServer((_req, res) => { res.writeHead(503); res.end(); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  let grounded = 0;
+  const { peer, loop } = await fixture(t, {
+    shouldUseVision: () => true,
+    groundPage: async (client, context, options) => {
+      grounded++;
+      return groundPage(client, context, { ...options, host: '127.0.0.1', port: server.address().port });
+    },
+  });
+  peer.evaluateValue = expression => expression.includes('location.pathname') ? '/survey|Choose an option'
+    : expression.includes('window.innerWidth') ? { cssWidth: 800, cssHeight: 600 }
+      : expression.includes('querySelectorAll') && !expression.includes('bestDist') ? {
+        controls: [{ role: 'radio', type: 'radio', id: 'first', name: 'q1', label: 'First option',
+          value: 'one', checked: false, x: 120, y: 240, w: 20, h: 20 }],
+      } : null;
+  peer.onCommand = command => {
+    if (command.method === 'input.performActions') peer.contexts = [dashboard];
+  };
+  const result = await loop.runAutonomousLoop(port);
+  assert.equal(grounded, 1, 'the actual loop must use the DOM-capable grounder');
+  assert.equal(result.questionsAnswered, 1);
+  const click = peer.commands.find(c => c.method === 'input.performActions');
+  assert.deepEqual(click.params.actions[0].actions[0], { type: 'pointerMove', x: 120, y: 240 });
+  assert.equal(click.params.context, 'survey');
+  assert.ok(!peer.commands.some(c => c.params.expression?.includes('bestDist')),
+    'a grounded radio must not refocus an unrelated text field');
 });
