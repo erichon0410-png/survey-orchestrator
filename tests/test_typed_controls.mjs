@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { chromium } from 'playwright';
+import { getHarvestScript, harvestControls } from '../scripts/harvest_controls.mjs';
+import { evaluateControls, evaluateControlsNeural } from '../scripts/system1_decision.mjs';
+import * as runner from '../scripts/system1_runner.mjs';
+
+let browser;
+let page;
+let reads;
+let client;
+const opts = { context: 'fixture', useNeuralLaya: false, allowSubmit: false, sleepFn: async () => {}, stepDelayMs: 0, dwellMs: 0, holdMs: 0, settleMs: 0, jitterFactor: 0 };
+before(async () => {
+  browser = await chromium.launch({ headless: true });
+  page = await browser.newPage();
+  client = {
+    evaluate: async (expression, context) => {
+      assert.equal(context, 'fixture');
+      if (expression.includes('visibleControls')) reads++;
+      return page.evaluate(expression);
+    },
+    pointerMove: (x, y) => page.mouse.move(x, y),
+    bidi: async (method, params) => {
+      assert.equal(params.context, 'fixture');
+      if (method === 'input.performActions') {
+        for (const source of params.actions) for (const action of source.actions) {
+          if (action.type === 'pointerDown') await page.mouse.down();
+          if (action.type === 'pointerUp') await page.mouse.up();
+        }
+      } else assert.equal(method, 'browsingContext.activate');
+    },
+  };
+});
+after(async () => { await browser?.close(); });
+async function load(html) { reads = 0; await page.setContent(html); return harvestControls(client, opts); }
+const groupFor = (h, semantic) => h.questionGroups.find(g => g.semanticType === semantic);
+const choicePage = `<fieldset id="gender"><legend>What is your gender?</legend><label><input id="male" name="g" type="radio" value="m">Male</label><label><input id="female" name="g" type="radio" value="f">Female</label></fieldset>`;
+const checkboxPage = `<fieldset id="words" data-min-selections="2" data-max-selections="2"><legend>Which two words rhyme with "cry"?</legend><label><input id="buy" type="checkbox" name="buy" value="b">Buy</label><label><input id="shy" type="checkbox" name="shy" value="s">Shy</label><label><input id="bake" type="checkbox" name="bake" value="k" checked>Bake</label><label><input id="none" type="checkbox" value="none">None of the above</label><label><input id="disabled" type="checkbox" disabled>Disabled</label></fieldset>`;
+const selectPage = `<label for="state">Which state do you reside in?</label><select id="state" required><option value="">Choose</option><option value="OH-store">Ohio</option><option value="CA-store">California</option></select>`;
+const sliderPage = `<fieldset id="experience"><legend>Rate your experience</legend><input id="score" type="range" min="0" max="10" step="2" value="0" required></fieldset>`;
+const matrixPage = `<fieldset id="service"><legend>Rate these services</legend><table id="services"><tr><th>Service</th><th>Disagree</th><th>Agree</th></tr><tr id="quality"><th scope="row">Quality</th><td><input type="radio" name="quality" id="q-no" value="no" required></td><td><input type="radio" name="quality" id="q-yes" value="yes"></td></tr><tr id="speed"><th scope="row">Speed</th><td><input type="radio" name="speed" id="s-no" value="no" required></td><td><input type="radio" name="speed" id="s-yes" value="yes"></td></tr></table></fieldset>`;
+
+test('harvester adds stable IDs, checkbox grouping, disabled choices, selection constraints and current state', async () => {
+  const h = await load(checkboxPage);
+  const g = groupFor(h, 'multi_choice');
+  assert.ok(g, 'checkbox question group missing');
+  assert.equal(g.widgetType, 'checkbox');
+  assert.equal(g.options.length, 5);
+  assert.equal(g.validationConstraints.minSelections, 2);
+  assert.equal(g.validationConstraints.maxSelections, 2);
+  assert.equal(g.isComplete, false, 'one checked box does not meet minimum');
+  assert.equal(g.options.find(o => o.id === 'disabled').disabled, true);
+  assert.deepEqual(g.currentState.optionIds, [g.options.find(o => o.id === 'bake').optionId]);
+  const again = await harvestControls(client, opts);
+  assert.deepEqual(again.questionGroups[0].options.map(o => o.optionId), g.options.map(o => o.optionId));
+  for (const c of h.checkboxes) {
+    assert.equal(c.questionGroupId, g.questionGroupId);
+    assert.equal(c.semanticType, 'multi_choice');
+    assert.equal(typeof c.x, 'number');
+    assert.ok(c.optionId);
+  }
+});
+test('harvester represents selects, native/ARIA sliders, numeric bounds, dates and ratings independently of widgets', async () => {
+  const h = await load(selectPage + sliderPage + `<label>Age<input id="age" type="number" min="18" max="99" required></label><input id="dob" type="date" min="1900-01-01"><div role="slider" style="height:20px" id="aria-score" aria-label="Rating" aria-valuemin="1" aria-valuemax="5" aria-valuenow="2" tabindex="0"></div><fieldset id="stars"><legend>Rate satisfaction</legend>${[1,2,3,4,5].map(n => `<label><input type="radio" name="rating" value="${n}">${n}</label>`).join('')}</fieldset>`);
+  const select = groupFor(h, 'dropdown');
+  assert.ok(select);
+  assert.equal(select.widgetType, 'select');
+  assert.equal(select.options.find(o => o.label === 'Ohio').value, 'OH-store');
+  assert.equal(select.validationConstraints.required, true);
+  const slider = h.questionGroups.find(g => g.options.some(o => o.id === 'score'));
+  assert.equal(slider.semanticType, 'slider');
+  assert.equal(slider.widgetType, 'slider');
+  assert.equal(slider.validationConstraints.step, 2);
+  assert.equal(slider.currentState.value, 0);
+  const aria = h.controls.find(c => c.id === 'aria-score');
+  assert.equal(aria.semanticType, 'slider');
+  assert.equal(aria.validationConstraints.max, 5);
+  assert.equal(aria.currentState.value, 2);
+  assert.equal(groupFor(h, 'numeric').validationConstraints.min, 18);
+  assert.equal(groupFor(h, 'date').validationConstraints.min, '1900-01-01');
+  assert.equal(groupFor(h, 'rating').widgetType, 'radio');
+});
+test('harvester emits matrix headers, row association and per-row constraints', async () => {
+  const h = await load(matrixPage);
+  const g = groupFor(h, 'matrix');
+  assert.ok(g, 'matrix group missing');
+  assert.equal(g.rows.length, 2);
+  assert.deepEqual(g.rows.map(r => r.title), ['Quality', 'Speed']);
+  assert.ok(g.columns.some(c => c.label === 'Agree'));
+  assert.equal(g.rows[0].validationConstraints.required, true);
+  assert.equal(g.options[0].rowId, g.rows[0].rowId);
+  assert.equal(g.options[0].label, 'Disagree');
+});
+test('typed decisions contain IDs and values, never target coordinates; unknown legacy controls still work', async () => {
+  let h = await load(choicePage);
+  let d = evaluateControls(h);
+  assert.deepEqual(d.answer, { type: 'single', optionId: groupFor(h, 'single_choice').options.find(o => o.id === 'female').optionId });
+  assert.equal(d.targetControl, undefined);
+  h = await load(checkboxPage);
+  d = evaluateControls(h);
+  assert.deepEqual(d.answer, { type: 'set', optionIds: groupFor(h, 'multi_choice').options.filter(o => ['buy','shy'].includes(o.id)).map(o => o.optionId) });
+  h = await load('<label>What is your age?<input type="number" id="age" min="18" max="99"></label>');
+  assert.deepEqual(evaluateControls(h).answer, { type: 'number', value: 32 });
+  h = await load(sliderPage);
+  assert.deepEqual(evaluateControls(h).answer, { type: 'number', value: 8 });
+  h = await load(matrixPage);
+  d = evaluateControls(h);
+  assert.equal(d.answer.type, 'rowMapping');
+  assert.equal(Object.keys(d.answer.rows).length, 2);
+  assert.equal(Object.values(d.answer.rows)[0].type, 'single');
+  assert.equal(evaluateControls([{ role:'radio', label:'Female', x:1,y:2 },{role:'radio',label:'Male',x:1,y:3}]).targetControl.label, 'Female');
+});
+test('typed decisions refuse impossible cardinality and avoid disabled options', async () => {
+  const h = await load(choicePage);
+  h.questionGroups[0].options.find(o => o.id === 'female').disabled = true;
+  assert.equal(evaluateControls(h).canHandle, false);
+  const h2 = await load(checkboxPage);
+  h2.questionGroups[0].validationConstraints.maxSelections = 1;
+  const d = evaluateControls(h2);
+  assert.equal(d.canHandle, false);
+  assert.match(d.reason, /constraint|selection/);
+});
+test('neural fallback preserves typed IDs for recognized groups', async () => {
+  const h = await load(choicePage);
+  const d = await evaluateControlsNeural(h, undefined, {fetchFn: async () => ({ answers:{survey_question:{type:'choice',choice:'Female',confidence:0.99}} })});
+  assert.equal(d.answer?.type, 'single');
+  assert.equal(d.answer.optionId, groupFor(h,'single_choice').options.find(o=>o.id==='female').optionId);
+  assert.equal(d.targetControl, undefined);
+});
+for (const [name, html, check] of [
+  ['radio', choicePage, async () => assert.equal(await page.isChecked('#female'), true)],
+  ['checkbox set (including deselection)', checkboxPage, async () => { assert.equal(await page.isChecked('#buy'),true); assert.equal(await page.isChecked('#shy'),true); assert.equal(await page.isChecked('#bake'),false); }],
+  ['select stored value', selectPage, async () => assert.equal(await page.inputValue('#state'), 'OH-store')],
+  ['text input', '<label>ZIP code<input id="zip" type="text"></label>', async () => assert.equal(await page.inputValue('#zip'),'43065')],
+  ['numeric input', '<label>What is your age?<input id="age" type="number" min="18" max="99"></label>', async () => assert.equal(await page.inputValue('#age'),'32')],
+  ['slider', sliderPage, async () => assert.equal(await page.inputValue('#score'),'8')],
+  ['rating radio', `<fieldset><legend>Rate your experience</legend>${[1,2,3,4,5].map(n=>`<label><input id="r${n}" type="radio" name="r" value="${n}">${n}</label>`).join('')}</fieldset>`, async () => assert.equal(await page.isChecked('#r4'),true)],
+  ['matrix rows', matrixPage, async () => {assert.equal(await page.isChecked('#q-yes'),true);assert.equal(await page.isChecked('#s-yes'),true);}],
+]) {
+  test(`runner dispatches ${name} and re-harvests after each action`, async () => {
+    await load(html);
+    const res = await runner.tryExecuteFastPath(0, { ...opts, bidi: client });
+    assert.equal(res.handled, true, JSON.stringify(res));
+    assert.equal(res.nextClicked, false);
+    assert.ok(reads >= 3, `expected initial/readback harvests; got ${reads}`);
+    await check();
+  });
+}
+test('runner rejects a select change reverted by the page and never submits', async () => {
+  await load(selectPage + '<button id="next" type="submit">Next</button>');
+  await page.evaluate(() => { document.querySelector('select').onchange = e => {e.target.value = '';}; window.nextClicks=0; document.querySelector('button').onclick=()=>window.nextClicks++; });
+  const res = await runner.tryExecuteFastPath(0, { ...opts, allowSubmit:true, bidi:client });
+  assert.equal(res.handled,false);
+  assert.match(res.reason,/verification/);
+  assert.equal(await page.evaluate(()=>window.nextClicks),0);
+});
+test('runner re-harvests dependent questions and never submits an unanswered newly revealed group', async () => {
+  await load(selectPage + '<div id="dependent"></div><button type="submit">Next</button>');
+  await page.evaluate(() => { document.querySelector('select').onchange=()=>{document.querySelector('#dependent').innerHTML='<label>Describe your quantum flux<textarea id="essay"></textarea></label>';}; window.nextClicks=0; document.querySelector('button').onclick=()=>window.nextClicks++; });
+  const res=await runner.tryExecuteFastPath(0,{...opts,allowSubmit:true,bidi:client});
+  assert.equal(res.handled,false);
+  assert.equal(await page.evaluate(()=>window.nextClicks),0);
+});
+test('typed action handler validates before touching the page and reports unsupported ARIA slider safely', async () => {
+  const h=await load(sliderPage);
+  assert.equal(typeof runner.executeTypedAnswer,'function');
+  const g=groupFor(h,'slider');
+  const invalid=await runner.executeTypedAnswer(client,g,{type:'number',value:11},opts);
+  assert.equal(invalid.verified,false);
+  assert.equal(await page.inputValue('#score'),'0');
+  const h2=await load('<div id="custom" role="slider" aria-valuemin="0" aria-valuemax="10" aria-valuenow="0" tabindex="0">Custom</div>');
+  const custom=await runner.executeTypedAnswer(client,groupFor(h2,'slider'),{type:'number',value:8},opts);
+  assert.equal(custom.verified,false);
+});
+test('generated harvester compiles', () => {assert.doesNotThrow(()=>new Function(getHarvestScript()));});

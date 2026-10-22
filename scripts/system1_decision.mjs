@@ -4,6 +4,8 @@
 // (Choice, Score, Noul) achieving sub-15ms decision latency based on the
 // harmonized Mei Lin Chen persona.
 
+import { singleTypedGroup, typedDecision } from "./control_answers.mjs";
+
 export const MEI_LIN_CHEN_PERSONA = {
   name: "Eric Hong (Mei Lin Chen)",
   first_name: "Eric",
@@ -847,7 +849,7 @@ export function decideScore(questionText, options, persona = MEI_LIN_CHEN_PERSON
  *   reason?: string
  * }}
  */
-export function evaluateControls(harvested, persona = MEI_LIN_CHEN_PERSONA) {
+function evaluateControlsLegacy(harvested, persona = MEI_LIN_CHEN_PERSONA) {
   if (!harvested) return { canHandle: false };
 
   let controls = [];
@@ -1137,6 +1139,85 @@ export function evaluateControls(harvested, persona = MEI_LIN_CHEN_PERSONA) {
 }
 
 
+
+/** Typed groups are resolved without leaking execution coordinates into decisions. */
+export function evaluateControls(harvested, persona = MEI_LIN_CHEN_PERSONA) {
+  const group = singleTypedGroup(harvested);
+  if (group) return evaluateTypedGroup(group, persona);
+  if (harvested?.questionGroups?.some(g => g.semanticType)) return { canHandle: false, reason: 'multiple_question_groups' };
+  return evaluateControlsLegacy(harvested, persona);
+}
+
+function answerFromLegacy(group, legacy) {
+  if (!legacy?.canHandle) return legacy || { canHandle: false, reason: 'needs_system2' };
+  const chosen = legacy.targetControls?.length ? legacy.targetControls : [legacy.targetControl].filter(Boolean);
+  let answer;
+  if (group.semanticType === 'multi_choice' || group.multiple) {
+    answer = { type: 'set', optionIds: chosen.map(c => c.optionId) };
+  } else if (group.semanticType === 'rating') {
+    answer = { type: 'number', value: chosen[0]?.numericValue };
+  } else if (group.semanticType === 'numeric') {
+    answer = { type: 'number', value: Number(legacy.textValue) };
+  } else if (['text', 'date'].includes(group.semanticType)) {
+    answer = { type: 'text', value: legacy.textValue };
+  } else answer = { type: 'single', optionId: chosen[0]?.optionId };
+  return typedDecision(group, answer, legacy.confidence, legacy.reason);
+}
+
+function evaluateTypedGroup(group, persona) {
+  if (group.semanticType === 'matrix') {
+    const rows = {};
+    let confidence = 1;
+    for (const row of group.rows || []) {
+      const result = evaluateTypedGroup({ ...row, title: `${group.title || ''} ${row.title || ''}` }, persona);
+      if (!result.canHandle) return result;
+      rows[row.rowId] = result.answer;
+      confidence = Math.min(confidence, result.confidence);
+    }
+    if (!Object.keys(rows).length) return { canHandle: false, reason: 'empty_matrix' };
+    return typedDecision(group, { type: 'rowMapping', rows }, confidence, 'typed_matrix_rows');
+  }
+  if (group.semanticType === 'slider') {
+    const c = group.validationConstraints || {};
+    const min = c.min ?? 0;
+    const max = c.max ?? 100;
+    const step = c.step === 'any' ? null : (c.step ?? 1);
+    let value = min + (max - min) * (/spank|physical punishment/i.test(group.title || '') ? 0 : 0.75);
+    if (step > 0) value = min + Math.round((value - min) / step) * step;
+    value = Math.min(max, Math.max(min, value));
+    return typedDecision(group, { type: 'number', value }, 0.9, 'bounded_slider_score');
+  }
+  if (!['single_choice', 'multi_choice', 'dropdown', 'rating', 'numeric', 'text', 'date'].includes(group.semanticType)) {
+    return { canHandle: false, reason: `unsupported_semantic_type:${group.semanticType}` };
+  }
+  const options = (group.options || []).filter(o => !o.disabled);
+  const question = group.title || '';
+  if (!options.length) return { canHandle: false, reason: 'no_enabled_options' };
+  if (group.semanticType === 'date' && /birth|born/i.test(question)) {
+    const dob = persona.date_of_birth;
+    return typedDecision(group, { type: 'text', value: `${dob.year}-${String(dob.month).padStart(2, '0')}-${String(dob.day).padStart(2, '0')}` }, 0.98, 'birth_date');
+  }
+  let legacy = evaluateControlsLegacy({ controls: options, question }, persona);
+  // Two-column matrix opinion scales do not have a neutral column.
+  if (!legacy.canHandle && ['single_choice', 'rating'].includes(group.semanticType) && options.length === 2) {
+    const positive = options.find(o => /^agree$|^satisfied$|^likely$/i.test(o.label || ''));
+    if (positive) legacy = { canHandle: true, targetControl: positive, confidence: 0.9, reason: 'binary_opinion_scale' };
+  }
+  if (legacy.canHandle && (group.semanticType === 'multi_choice' || group.multiple)) {
+    let chosen = legacy.targetControls?.length ? [...legacy.targetControls] : [legacy.targetControl];
+    const min = group.validationConstraints?.minSelections ?? (group.validationConstraints?.required ? 1 : 0);
+    // Obtain additional independently matched options, never pad an answer with arbitrary IDs.
+    while (chosen.length < min && !chosen.some(o => o.exclusive)) {
+      const remaining = options.filter(o => !chosen.includes(o) && !o.exclusive);
+      const next = evaluateControlsLegacy({ controls: remaining, question }, persona);
+      if (!next.canHandle || !next.targetControl || chosen.includes(next.targetControl)) break;
+      chosen.push(next.targetControl);
+    }
+    legacy = { ...legacy, targetControls: chosen };
+  }
+  return answerFromLegacy(group, legacy);
+}
+
 // ---------- Neural Laya (Unsloth Studio /v1/systemone) Integration ----------
 
 /**
@@ -1288,7 +1369,7 @@ Profile: ${state}`;
 /**
  * Evaluates candidate controls using the live Laya neural model served by Unsloth Studio.
  */
-export async function evaluateControlsNeural(harvested, persona = MEI_LIN_CHEN_PERSONA, options = {}) {
+async function evaluateControlsNeuralLegacy(harvested, persona = MEI_LIN_CHEN_PERSONA, options = {}) {
   const controls = Array.isArray(harvested) ? harvested : harvested?.controls || [];
   const questionText = typeof harvested?.question === "string" ? harvested.question : (options.questionText || "");
 
@@ -1366,4 +1447,16 @@ export async function evaluateControlsNeural(harvested, persona = MEI_LIN_CHEN_P
   } catch (err) {
     return { canHandle: false, reason: `laya_error: ${err.message || String(err)}` };
   }
+}
+
+/** Neural categorical fallbacks obey the same ID/value contract as heuristics. */
+export async function evaluateControlsNeural(harvested, persona = MEI_LIN_CHEN_PERSONA, options = {}) {
+  const group = singleTypedGroup(harvested);
+  if (!group) {
+    if (harvested?.questionGroups?.some(g => g.semanticType)) return { canHandle: false, reason: 'multiple_question_groups' };
+    return evaluateControlsNeuralLegacy(harvested, persona, options);
+  }
+  if (!['single_choice', 'multi_choice', 'dropdown', 'rating'].includes(group.semanticType)) return evaluateTypedGroup(group, persona);
+  const result = await evaluateControlsNeuralLegacy({ question: group.title, controls: group.options.filter(o => !o.disabled) }, persona, options);
+  return answerFromLegacy(group, result);
 }
