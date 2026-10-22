@@ -201,6 +201,17 @@ await test('page signature decodes script.evaluate values and keeps error fallba
   assert.equal(await loop.getPageSignature(port, survey), '');
 });
 
+await test('interstitial recovery never clicks Continue on an unready prescreener shell', async t => {
+  const { loop, peer } = await fixture(t, {
+    harvestControls: async () => ({
+      harvestReady: false, controls: [], questionGroups: [],
+      nextButton: { role: 'button', isSubmitOrNext: true, label: 'Continue', x: 100, y: 100, w: 40, h: 20 },
+    }),
+  });
+  assert.equal(await loop.handleInterstitialIfAny(port), false);
+  assert.equal(peer.commands.filter(c => c.method === 'input.performActions').length, 0);
+});
+
 await test('interstitial harvesting and trusted click are bound to the native context', async t => {
   const { peer, loop } = await fixture(t);
   peer.evaluateValue = expression => expression.includes('const tgtX')

@@ -317,7 +317,9 @@ async function runFastPath(client, options = {}) {
   // 1. Harvest in-page controls
   let harvested;
   try {
-    harvested = await harvestControls(client, { context });
+    harvested = await harvestControls(client, {
+      context, sleepFn, logFn: options.logFn, maxAttempts: options.harvestMaxAttempts,
+    });
   } catch (err) {
     return {
       handled: false,
@@ -325,10 +327,12 @@ async function runFastPath(client, options = {}) {
     };
   }
 
-  if (!harvested || !Array.isArray(harvested.controls) || harvested.controls.length === 0) {
+  if (!harvested || !Array.isArray(harvested.controls) || harvested.controls.length === 0 || harvested.harvestReady === false) {
     return {
       handled: false,
-      reason: "no_controls",
+      reason: harvested?.controls?.length ? "no_question_groups" : "no_controls",
+      harvestAttempts: harvested?.harvestAttempts,
+      diagnostics: harvested?.diagnostics,
     };
   }
 

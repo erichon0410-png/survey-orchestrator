@@ -344,4 +344,76 @@ test('typed live targeting keeps the legacy injected-send path working', async (
   assert.equal(await page.isChecked('#female'), true);
 });
 
+test('harvester retries empty and prescreener shell snapshots until question controls render', async () => {
+  reads = 0;
+  await page.setContent('<main id="root"></main>');
+  const delays = [];
+  const logs = [];
+  const prescreenerClient = { evaluate: async (expression, context) => ({
+    ...await client.evaluate(expression, context),
+    url: 'https://www.swagbucks.com/surveys/prescreener-v2?callback=private',
+  }) };
+  const h = await harvestControls(prescreenerClient, { ...opts,
+    logFn: line => logs.push(line),
+    sleepFn: async ms => {
+      delays.push(ms);
+      await page.setContent(delays.length === 1
+        ? '<nav><a href="#">Surveys</a></nav><button type="submit">Continue</button>'
+        : choicePage);
+    },
+  });
+  assert.equal(h.questionGroups.length, 1, 'must wait for fields, not accept the navigation/Continue shell');
+  assert.deepEqual(delays, [250, 500]);
+  assert.equal(reads, 3);
+  assert.equal(h.harvestAttempts, 3);
+  assert.equal(h.harvestReady, true);
+  assert.ok(logs.some(line => line.includes('retry')));
+  assert.ok(logs.some(line => line.includes('recovered')));
+  assert.ok(logs.every(line => !line.includes('private')), 'diagnostic logs must not expose callback query strings');
+});
+
+test('exhausted prescreener shell reports diagnostics and never advances Continue', async () => {
+  reads = 0;
+  await page.setContent('<button type="submit" onclick="window.nextClicks++">Continue</button>');
+  await page.evaluate(() => { window.nextClicks = 0; });
+  const delays = [];
+  const logs = [];
+  const shellClient = { ...client, evaluate: async (expression, context) => ({
+    ...await client.evaluate(expression, context),
+    url: 'https://www.swagbucks.com/surveys/prescreener-v2',
+  }) };
+  const res = await runner.tryExecuteFastPath(0, { ...opts, bidi: shellClient,
+    allowSubmit: true, sleepFn: async ms => delays.push(ms), logFn: line => logs.push(line),
+  });
+  assert.equal(res.handled, false);
+  assert.equal(res.reason, 'no_question_groups');
+  assert.equal(res.harvestAttempts, 5);
+  assert.equal(res.diagnostics.readyState, 'complete');
+  assert.equal(res.diagnostics.candidateCount, 1);
+  assert.equal(res.diagnostics.visibleCount, 1);
+  assert.equal(reads, 5);
+  assert.deepEqual(delays, [250, 500, 1000, 2000]);
+  assert.ok(logs.some(line => line.includes('exhausted')));
+  assert.equal(await page.evaluate(() => window.nextClicks), 0);
+});
+
+for (const widget of ['radio', 'checkbox']) {
+  test(`prescreener CSS-module ${widget} labels share a named group and question heading without a fieldset`, async () => {
+    // Mirrors the read-only live prescreener DOM: hidden native inputs, visible
+    // labels, a sibling heading, and hashed classes rather than question markers.
+    const h = await load(`<style>input { opacity:0; width:0; height:0; } label { display:block; height:40px; }</style>
+      <main class="content_content__T5hBU"><div><h3>Which shows have you watched?</h3></div>
+      <div class="container_container__1AVrF">
+        <label for="tracker"><input id="tracker" type="${widget}" name="question-121969">Tracker</label>
+        <label for="fbi"><input id="fbi" type="${widget}" name="question-121969">FBI</label>
+      </div></main>`);
+    assert.equal(h.questionGroups.length, 1, 'each label must not become a separate question');
+    assert.equal(h.questionGroups[0].title, 'Which shows have you watched?');
+    assert.equal(h.questionGroups[0].semanticType, widget === 'radio' ? 'single_choice' : 'multi_choice');
+    assert.deepEqual(h.questionGroups[0].options.map(o => o.id), ['tracker', 'fbi']);
+    assert.equal(h.harvestAttempts, 1, 'populated forms must keep the single-evaluation fast path');
+    assert.equal(h.diagnostics.labelFallbackCount, 2);
+  });
+}
+
 test('generated harvester compiles', () => {assert.doesNotThrow(()=>new Function(getHarvestScript()));});

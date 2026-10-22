@@ -69,8 +69,14 @@ export function collectQuestionGroups(controlElements, visibleControls, getLabel
   for (const control of controls) {
     const el = controlElements.get(control);
     if (!el) continue;
-    const container = el.closest(questionSelector);
     const w = widget(el, control);
+    const explicitContainer = el.closest(questionSelector);
+    // CSS-module SPAs may put same-name choices directly under main, with the
+    // question heading in a sibling div. A per-label fallback splits every option
+    // into its own question; use the semantic main/form scope in that case.
+    const namedChoiceScope = !explicitContainer && el.name && ['radio', 'checkbox'].includes(w)
+      ? el.closest('main, form') : null;
+    const container = explicitContainer || namedChoiceScope;
     const s = control.isSubmitOrNext || controlIsNavigation(el) ? null : semantic(el, w, container);
     // Controls retain all legacy fields; unique selectors now also work without IDs.
     control.selector = selector(el);
@@ -89,7 +95,8 @@ export function collectQuestionGroups(controlElements, visibleControls, getLabel
     const scope = container || el.form || el.parentElement;
     const scopeId = scope ? selector(scope) : 'page';
     const grouped = ['radio', 'checkbox', 'button', 'drag'].includes(w);
-    const groupId = isMatrix ? 'matrix:' + selector(matrix) : 'question:' + scopeId + ':' + (grouped ? (w === 'radio' && el.name ? el.name : w) : selector(el));
+    const groupKey = namedChoiceScope ? w + ':' + el.name : w === 'radio' && el.name ? el.name : w;
+    const groupId = isMatrix ? 'matrix:' + selector(matrix) : 'question:' + scopeId + ':' + (grouped ? groupKey : selector(el));
     if (!groups.has(groupId)) {
       const titleEl = container?.querySelector('legend, .sg-question-title, .cf-question__text, .cf-question__title, .question-text, [class*="question-title"], [class*="question-text"], h1, h2, h3, h4');
       const title = text(titleEl) || references(container, 'aria-labelledby') || container?.getAttribute('aria-label') || getLabel(el) || extractQuestion();

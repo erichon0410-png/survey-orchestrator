@@ -189,7 +189,7 @@ async function handleInterstitialIfAny(port) {
     } catch {
       return false;
     }
-    if (!h || !h.nextButton) return false;
+    if (!h || h.harvestReady === false || !h.nextButton) return false;
     const actionable = (h.controls || []).filter((c) =>
       !c.isSubmitOrNext &&
       !/\b(back|prev|previous)\b/i.test(c.label || "") &&

@@ -1,9 +1,10 @@
 // scripts/harvest_controls.mjs — System 1 Fast Control Harvester
 //
 // In-page atomic control harvesting inspired by jev-ultrafast/snapshot.js.
-// Extracts visible, actionable controls (<1,200 tokens) via a single BiDi script.evaluate
-// call instead of serializing the full 25k-token accessibility tree.
+// Extracts visible, actionable controls via one BiDi script.evaluate on a ready page,
+// retrying empty/loading snapshots instead of serializing the full accessibility tree.
 
+import { setTimeout as sleep } from "node:timers/promises";
 import { browserActions } from "./bidi_control.mjs";
 import { collectQuestionGroups } from "./control_metadata.mjs";
 
@@ -16,6 +17,15 @@ export function getHarvestScript() {
   const elements = Array.from(document.querySelectorAll("a, button, input, select, textarea, [role]"));
   const visibleControls = [];
   const controlElements = new Map();
+  // Counts only: enough to distinguish loading, CSS filtering, and wrong contexts
+  // without logging respondent values, DOM contents, or callback query strings.
+  const diagnostics = {
+    readyState: document.readyState,
+    candidateCount: elements.length,
+    nativeFieldCount: elements.filter(el => el.matches('input:not([type="hidden"]), select, textarea')).length,
+    iframeCount: document.querySelectorAll('iframe').length,
+    hiddenTypeCount: 0, invisibleCount: 0, invalidGeometryCount: 0, labelFallbackCount: 0,
+  };
 
   function getLabel(el) {
     if (el.getAttribute("aria-label")) return el.getAttribute("aria-label").trim();
@@ -75,7 +85,7 @@ export function getHarvestScript() {
   for (const el of elements) {
     const tag = el.tagName.toLowerCase();
     const type = (el.type || "").toLowerCase();
-    if (type === "hidden") continue;
+    if (type === "hidden") { diagnostics.hiddenTypeCount++; continue; }
 
     const style = window.getComputedStyle(el);
     const cssVisible = style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
@@ -94,11 +104,12 @@ export function getHarvestScript() {
         if (pRect.width > 0 && pRect.height > 0 && pRect.left >= 0 && pRect.top >= 0) {
           rect = pRect;
           isVisible = true;
+          diagnostics.labelFallbackCount++;
         }
       }
     }
-    if (!isVisible) continue;
-    if (rect.width <= 0 || rect.height <= 0 || rect.left < 0) continue;
+    if (!isVisible) { diagnostics.invisibleCount++; continue; }
+    if (rect.width <= 0 || rect.height <= 0 || rect.left < 0) { diagnostics.invalidGeometryCount++; continue; }
 
     const role = getRole(el);
     if (role === "hidden") continue;
@@ -184,7 +195,8 @@ export function getHarvestScript() {
     question: extractQuestion(),
     controls: visibleControls,
     questionGroups,
-    consentCheckboxes
+    consentCheckboxes,
+    diagnostics: { ...diagnostics, visibleCount: visibleControls.length, questionGroupCount: questionGroups.length }
   };
 })()`;
 }
@@ -208,8 +220,13 @@ export function formatControlsTable(controls) {
  * Harvests visible, actionable controls in the selected browsing context.
  *
  * @param {Object|Function} client - BidiClient or legacy injected send function
- * @param {Object} options - BiDi context binding
+ * @param {Object} options - BiDi context plus optional maxAttempts (default 5,
+ *   clamped to 1..10), sleepFn and logFn hooks. Empty snapshots use capped
+ *   exponential backoff; evaluation errors propagate without retry.
  * @returns {Promise<{
+ *   harvestAttempts: number,
+ *   harvestReady: boolean,
+ *   diagnostics: Object|null,
  *   question: string,
  *   controls: Array,
  *   nextButton: Object|null,
@@ -222,11 +239,38 @@ export function formatControlsTable(controls) {
  */
 export async function harvestControls(client, options = {}) {
   let raw;
-  try {
-    raw = await browserActions(client, options.context).evaluate(getHarvestScript());
-  } catch (error) {
-    if (typeof client !== "function") throw error;
-    throw new Error(`harvestControls evaluation failed: ${error.message || error}`);
+  let harvestAttempts = 0;
+  let harvestReady = false;
+  // DOMContentLoaded/readyState cannot guarantee an asynchronously hydrated form.
+  // Keep the populated fast path to one evaluation; only retry missing fields.
+  const maxAttempts = Math.max(1, Math.min(10, Math.trunc(options.maxAttempts ?? 5) || 1));
+  const sleepFn = options.sleepFn || sleep;
+  const logFn = options.logFn || console.log;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    harvestAttempts = attempt;
+    try {
+      raw = await browserActions(client, options.context).evaluate(getHarvestScript());
+    } catch (error) {
+      // Do not disguise script/protocol errors as an empty/loading DOM.
+      if (typeof client !== "function") throw error;
+      throw new Error(`harvestControls evaluation failed: ${error.message || error}`);
+    }
+    const controls = Array.isArray(raw) ? raw : (raw?.controls || []);
+    const groups = Array.isArray(raw?.questionGroups) ? raw.questionGroups : [];
+    const url = typeof raw?.url === 'string' ? raw.url : '';
+    // A prescreener shell may already have header links and Continue, but no form.
+    const isPrescreener = /\/surveys\/prescreener-v2(?:[/?#]|$)/i.test(url);
+    harvestReady = controls.length > 0 && (!isPrescreener || groups.length > 0);
+    if (!harvestReady || attempt > 1) {
+      const state = harvestReady ? 'recovered' : attempt < maxAttempts ? 'retry' : 'exhausted';
+      logFn(`[harvest] ${state} ${JSON.stringify({
+        attempt, maxAttempts, context: options.context ?? null,
+        url: url.replace(/[?#].*$/, ''), controls: controls.length,
+        questionGroups: groups.length, diagnostics: raw?.diagnostics ?? null,
+      })}`);
+    }
+    if (harvestReady || attempt === maxAttempts) break;
+    await sleepFn(Math.min(250 * 2 ** (attempt - 1), 2000));
   }
   const controls = Array.isArray(raw) ? raw : (raw?.controls || []);
   const question = typeof raw?.question === "string" ? raw.question : "";
@@ -253,6 +297,9 @@ export async function harvestControls(client, options = {}) {
     questionGroups,
     consentCheckboxes,
     totalCount: controls.length,
+    diagnostics: raw?.diagnostics ?? null,
+    harvestAttempts,
+    harvestReady,
     table,
   };
 }
