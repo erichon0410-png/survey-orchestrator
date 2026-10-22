@@ -1203,6 +1203,12 @@ function evaluateTypedGroup(group, persona) {
     const positive = options.find(o => /^agree$|^satisfied$|^likely$/i.test(o.label || ''));
     if (positive) legacy = { canHandle: true, targetControl: positive, confidence: 0.9, reason: 'binary_opinion_scale' };
   }
+  // Single-choice questions need the same last-resort answer as checkboxes.
+  // Enabled options are already filtered above; never default to an exclusive choice.
+  if (!legacy.canHandle && group.semanticType === 'single_choice') {
+    const first = options.find(o => !o.exclusive);
+    if (first) legacy = { canHandle: true, targetControl: first, confidence: 0.75, reason: 'single_choice_first_option_fallback' };
+  }
   // Multi-choice fallback: when no demographic/heuristic match fires, pick the
   // first non-exclusive option so the question is answered rather than skipped.
   if (!legacy.canHandle && (group.semanticType === 'multi_choice' || group.multiple)) {

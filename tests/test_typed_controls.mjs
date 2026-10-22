@@ -113,12 +113,31 @@ test('typed decisions contain IDs and values, never target coordinates; unknown 
 test('typed decisions refuse impossible cardinality and avoid disabled options', async () => {
   const h = await load(choicePage);
   h.questionGroups[0].options.find(o => o.id === 'female').disabled = true;
-  assert.equal(evaluateControls(h).canHandle, false);
+  const enabled = evaluateControls(h);
+  assert.equal(enabled.canHandle, true);
+  assert.equal(enabled.answer.optionId, h.questionGroups[0].options.find(o => o.id === 'male').optionId);
+  assert.equal(enabled.confidence, 0.75);
   const h2 = await load(checkboxPage);
   h2.questionGroups[0].validationConstraints.maxSelections = 1;
   const d = evaluateControls(h2);
   assert.equal(d.canHandle, false);
   assert.match(d.reason, /constraint|selection/);
+});
+test('unknown prescreener radio question is answered and verified without a model', async () => {
+  const h = await load(`<fieldset id="cosmic"><legend>Select the cosmic quadrant</legend>
+    <label><input id="unavailable" name="cosmic" type="radio" disabled>Unavailable</label>
+    <label><input id="none" name="cosmic" type="radio">None of the above</label>
+    <label><input id="alpha" name="cosmic" type="radio">Option Alpha</label>
+    <label><input id="beta" name="cosmic" type="radio">Option Beta</label></fieldset>`);
+  const g = groupFor(h, 'single_choice');
+  const d = evaluateControls(h);
+  assert.equal(d.confidence, 0.75);
+  assert.equal(d.answer.optionId, g.options.find(o => o.id === 'alpha').optionId);
+  const res = await runner.tryExecuteFastPath(0, { ...opts, bidi: client });
+  assert.equal(res.handled, true, JSON.stringify(res));
+  assert.equal(res.nextClicked, false);
+  assert.equal(await page.isChecked('#alpha'), true);
+  assert.equal(await page.isChecked('#none'), false);
 });
 test('neural fallback preserves typed IDs for recognized groups', async () => {
   const h = await load(choicePage);

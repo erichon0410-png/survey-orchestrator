@@ -343,6 +343,32 @@ console.log("[test] 5. evaluateControls processes harvested controls and yields 
   assert.equal(evaluateControls(null).canHandle, false);
 }
 
+console.log("[test] 6. unknown typed single-choice questions use the first enabled non-exclusive option");
+{
+  const group = {
+    questionGroupId: 'prescreener', semanticType: 'single_choice', widgetType: 'radio',
+    title: 'Select the cosmic quadrant',
+    options: [
+      { optionId: 'disabled', role: 'radio', label: 'Unavailable', disabled: true },
+      { optionId: 'none', role: 'radio', label: 'None of the above', exclusive: true },
+      { optionId: 'alpha', role: 'radio', label: 'Option Alpha' },
+      { optionId: 'beta', role: 'radio', label: 'Option Beta' },
+    ],
+  };
+  const result = evaluateControls(group);
+  assert.equal(result.canHandle, true);
+  assert.deepEqual(result.answer, { type: 'single', optionId: 'alpha' });
+  assert.equal(result.confidence, 0.75);
+  assert.equal(result.reason, 'single_choice_first_option_fallback');
+  assert.equal(result.targetControl, undefined);
+  assert.equal(evaluateControls({ ...group, options: group.options.slice(0, 2) }).canHandle, false);
+  assert.equal(evaluateControls({ ...group, options: [group.options[0]] }).reason, 'no_enabled_options');
+  assert.equal(evaluateControls({ ...group, semanticType: 'dropdown' }).canHandle, false);
+  const matched = evaluateControls({ ...group, title: 'Please choose "Option Beta".' });
+  assert.deepEqual(matched.answer, { type: 'single', optionId: 'beta' });
+  assert.equal(matched.confidence, 0.99);
+}
+
 console.log("PASS: test_system1_decision");
 
 
