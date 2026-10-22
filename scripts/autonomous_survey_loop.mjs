@@ -16,7 +16,7 @@ import { detectAndDismissStallModals } from "./auto_fixer.mjs";
 import { harvestControls } from "./harvest_controls.mjs";
 import { stealthClick } from "./stealth_mouse.mjs";
 import { readSwagbucksBalance } from "./read_balance.mjs";
-import { shouldUseVision, vocaelaGround } from "./vision_grounder.mjs";
+import { shouldUseVision, groundPage } from "./vision_grounder.mjs";
 
 const WS = "/home/erich/workspace/survey-orchestrator";
 const TARGET_SB = parseInt(process.env.TARGET_SB || "5000", 10);
@@ -377,16 +377,8 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           const visionInstruction = buildVisionInstruction(fastRes, currentSignature);
           log(`[vision] Instruction: "${visionInstruction}"`);
 
-          const visionResult = await withBidiSession(port, {}, async (client, context) => {
-            try {
-              const screenshot = Buffer.from(await client.screenshot(context), "base64");
-              if (screenshot.length === 0) return null;
-              return await vocaelaGround({ screenshot, instruction: visionInstruction });
-            } catch (err) {
-              log(`Vision capture error: ${err.message || String(err)}`);
-              return null;
-            }
-          });
+          const visionResult = await withBidiSession(port, {}, (client, context) =>
+            groundPage(client, context, { instruction: visionInstruction }));
 
           if (visionResult) {
             log(`Vision grounded: ${visionResult.action} at [${visionResult.coordinate}]`);
@@ -404,7 +396,8 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
               // Ensure the nearest text input is focused before typing.
               // Force-focus the nearest input/textarea at that coordinate via JS.
-              const focused = await client.evaluate(`(() => {
+              // A DOM-grounded choice is not a text field: do not steal focus after clicking it.
+              const focused = visionResult.source === "dom" && visionResult.control?.role !== "textbox" ? null : await client.evaluate(`(() => {
                   const px = ${x}, py = ${y};
                   // Find all visible text inputs/textareas
                   const candidates = Array.from(document.querySelectorAll('input[type=text], input[type=number], input[type=date], input[type=tel], input:not([type]), textarea'));

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { BidiClient, browserActions } from '../scripts/bidi_control.mjs';
-import { withBidiSession } from '../scripts/system1_runner.mjs';
+import { harvestControls } from '../scripts/harvest_controls.mjs';
 import { dispatchMouseClick } from '../scripts/mouse_helper.mjs';
 
 const port = 39199; // In-memory transport only: never connect to fleet ports.
@@ -50,7 +50,7 @@ async function fixture(t, name) {
   const sessionCalls = [];
   const requests = [];
   const sandbox = {
-    Buffer, AbortSignal, browserActions,
+    Buffer, AbortSignal, browserActions, harvestControls,
     console: { log() {}, error() {} },
     process: { env: {}, argv: [] },
     withCDPSession: () => assert.fail('utility must use the native BiDi session, not the CDP adapter'),
@@ -58,9 +58,11 @@ async function fixture(t, name) {
     withBidiSession: (actualPort, options, fn) => {
       assert.equal(actualPort, port);
       sessionCalls.push(plain(options));
-      return withBidiSession(actualPort, { ...options, bidi }, fn);
+      // Bind to the in-memory peer: production sessions no longer accept options.bidi.
+      return fn(bidi, page.context, { target: page, isIframe: false });
     },
     fetch: async (url, options) => {
+      if (url === 'http://offline.test:8088/health') return { ok: true };
       assert.equal(url, 'http://offline.test:8088/v1/chat/completions', 'no real network calls are allowed');
       requests.push(JSON.parse(options.body));
       return { ok: true, json: async () => ({ choices: [{ message: { content: '(0.25, 0.5)' } }] }) };
