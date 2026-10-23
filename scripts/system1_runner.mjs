@@ -48,8 +48,18 @@ export const SCAN_EXPR = `(() => {
   const unansweredRadio = Object.keys(groups).filter((k) => groups[k].v && !groups[k].c);
   const emptyRequired = [...document.querySelectorAll('input[required]:not([type=radio]):not([type=checkbox]):not([type=hidden]), textarea[required], select[required]')].filter((e) => vis(e) && !e.value).map((e) => e.name || e.id || e.tagName);
   const names = [...document.querySelectorAll('input:not([type=hidden]), select, textarea')].filter(vis).map((e) => (e.name || e.id || e.type || e.tagName)).sort().join(',');
-  const sig = location.href + '|' + names + '|' + (names ? '' : text.slice(0, 300));
-  return { sig, errors, textHit: hit ? hit[0] : null, unansweredRadio, emptyRequired };
+  // SPA steps often reuse URL, field IDs and names. Identify the question and
+  // option schema as well, but never include checked state or entered answers:
+  // answering/retrying the same page must not reset the blind-click budget.
+  const prompts = [...document.querySelectorAll('legend, .sg-question-title, .cf-question__text, .cf-question__title, .question-text, [class*="question-title"], [class*="question-text"], [role=heading], h1, h2, h3, h4')].filter(e => vis(e) && !e.closest(errSel + ',header,nav,footer')).map(e => (e.innerText || e.textContent || '').trim());
+  const fields = [...document.querySelectorAll('input:not([type=hidden]), select, textarea, [role=radio], [role=checkbox]')]
+    .filter(e => vis(e) || [...(e.labels || [])].some(vis))
+    .map(e => [e.name || '', e.id || '', e.type || e.tagName,
+      [...(e.labels || [])].map(l => (l.innerText || l.textContent || '').trim()).join(' '),
+      e.getAttribute('aria-label') || '',
+      e.options ? [...e.options].map(o => [o.value, o.textContent]) : null]);
+  const sig = location.href + '|' + JSON.stringify([names, prompts, fields, names || fields.length || prompts.length ? '' : text.slice(0, 300)]);
+  return { sig, url: location.origin === 'null' ? location.protocol + location.pathname : location.origin + location.pathname, title, errors, textHit: hit ? hit[0] : null, unansweredRadio, emptyRequired };
 })()`;
 
 export async function scanPageForUnanswered(bidi, context) {
@@ -242,13 +252,14 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
   let pacedMs = 0;
   const decisions = [];
   const answeredLabels = [];
+  const pendingGroups = snapshot => (snapshot.questionGroups || []).filter(g => {
+    if (g.isVisible === false) return false;
+    const prior = completed.get(g.questionGroupId);
+    return prior ? !answerMatchesState(g, prior) : !g.isComplete;
+  });
   for (let iteration = 0; iteration < 50; iteration++) {
-    const groups = (harvested.questionGroups || []).filter(g => g.isVisible !== false);
     // A formerly answered question can become invalid when another answer changes it.
-    const pending = groups.filter(g => {
-      const prior = completed.get(g.questionGroupId);
-      return prior ? !answerMatchesState(g, prior) : !g.isComplete;
-    });
+    const pending = pendingGroups(harvested);
     if (!pending.length) {
       let nextClicked = false;
       if (harvested.nextButton && !harvested.nextButton.disabled && options.allowSubmit !== false) {
@@ -256,18 +267,46 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
           const dwell = await enforcePageDwell(options.pageStartTime, options.minPageDwellMs, sleepFn);
           pacedMs += dwell.remainingMs || 0;
         }
-        const guard = await guardNextClick(client, { strict: true, context: options.context });
-        if (!guard.allow) return { handled: false, reason: guard.reason, scan: guard.scan, questionsAnswered };
         await sleepFn(1500);
         pacedMs += 1500;
+        // Dependencies/animations can finish during the submit dwell. Verify
+        // every answer again and use the newly harvested navigation target.
+        harvested = await harvestControls(client, { context:options.context });
+        if (harvested.harvestReady === false) return { handled:false, reason:'no_question_groups', questionsAnswered };
+        if (pendingGroups(harvested).length) continue;
+        if (!harvested.nextButton || harvested.nextButton.disabled) {
+          return { handled:false, reason:'next_missing_or_disabled', questionsAnswered };
+        }
+        const guard = await guardNextClick(client, { strict: true, context: options.context });
+        if (!guard.allow) return { handled: false, reason: guard.reason, scan: guard.scan, questionsAnswered };
         await stealthClick(client, harvested.nextButton, options);
-        // Observe the resulting page too, but do not repeat a Next click here.
-        await harvestControls(client, { context: options.context });
         nextClicked = true;
+        // A pointer click is not proof of submission. Wait for a URL or question
+        // schema change (including same-URL SPA steps), without clicking again.
+        let after = null;
+        for (const delay of [100, 250, 500, 1000]) {
+          await sleepFn(delay);
+          pacedMs += delay;
+          try { after = await scanPageForUnanswered(client, options.context); } catch { continue; }
+          if (after?.sig && (after.sig !== guard.scan?.sig || after.errors?.length || after.textHit)) break;
+        }
+        const validationErrorCount = after?.errors?.length || 0;
+        const nextAdvanced = !!(guard.scan?.sig && after?.sig && after.sig !== guard.scan.sig && !validationErrorCount);
+        (options.logFn || console.log)(`[fastpath] next_result ${JSON.stringify({
+          context:options.context ?? null,
+          target:{ tag:harvested.nextButton.tag, selector:harvested.nextButton.selector },
+          before:{ url:guard.scan?.url, title:guard.scan?.title },
+          after:{ url:after?.url, title:after?.title }, nextAdvanced, validationErrorCount,
+          validationTextHit:!!after?.textHit, unansweredRadioCount:after?.unansweredRadio?.length || 0,
+          emptyRequiredCount:after?.emptyRequired?.length || 0,
+        })}`);
+        if (!nextAdvanced) return { handled:false,
+          reason:validationErrorCount || after?.textHit ? 'validation_unanswered' : after?.sig ? 'next_not_advancing' : 'next_advance_unverified',
+          nextClicked, nextAdvanced:false, scan:after, questionsAnswered, pacedMs };
       }
       return { handled: true, action: nextClicked ? 'typed_answers_submitted' : 'typed_answers_verified',
         decision: decisions.length === 1 ? decisions[0] : { type:'multi_question', count:questionsAnswered },
-        decisions, questionsAnswered, answeredLabels, optionClicked:answeredLabels.join(', '), nextClicked, pacedMs };
+        decisions, questionsAnswered, answeredLabels, optionClicked:answeredLabels.join(', '), nextClicked, nextAdvanced:nextClicked, pacedMs };
     }
     const group = pending[0];
     if (!group.semanticType) return { handled: false, reason:'unsupported_question_group', questionsAnswered };

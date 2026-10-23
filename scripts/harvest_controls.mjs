@@ -130,8 +130,11 @@ export function getHarvestScript() {
       authAncestors.push(authAncestor);
       authAncestor = authAncestor.parentElement;
     }
-    const isAuthSocialLogin = /\bcontinue with (google|facebook|apple|twitter)\b/i.test(label) ||
-      authAncestors.some(ancestor => /\b(login|signin|auth|oauth|account)\b/i.test(
+    // This code runs inside a template literal: preserve regexp word boundaries
+    // rather than emitting backspace characters into the page-side script.
+    const isAuthSocialLogin = /\\bcontinue with (google|facebook|apple|twitter|microsoft|email)\\b/i.test(label) ||
+      /^(log[ -]?in|sign[ -]?(in|up)|join swagbucks|create (an? )?account)\\b/i.test(label) ||
+      authAncestors.some(ancestor => /\\b(login|signin|auth|oauth|account|singleSignOnBox|appleid-signin)\\b/i.test(
         (ancestor.id || "") + " " + (typeof ancestor.className === "string" ? ancestor.className : "")
       ));
     const isSubmitOrNext = isButtonLike && isNotOptionOrInput && !isBack && !isInHeaderOrNav && !isAuthSocialLogin && (

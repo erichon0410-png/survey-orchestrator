@@ -35,6 +35,157 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 async function load(html) { reads = 0; await page.setContent(html); return harvestControls(client, opts); }
+test('harvester excludes social sign-in decoys and runner submits the actual checkbox form', async () => {
+  runner.resetNextGuard();
+  await load(`<aside id="singleSignOnBox"><button type="button" id="google">Continue with Google</button>
+    <button type="button" id="email">Continue with Email</button></aside>
+    <main><form id="survey">${checkboxPage}<button id="next" type="submit">Next</button></form></main>`);
+  await page.evaluate(() => {
+    window.authClicks = 0; window.advanced = false;
+    document.querySelectorAll('#singleSignOnBox button').forEach(b => b.onclick = () => window.authClicks++);
+    document.querySelector('form').onsubmit = e => {
+      e.preventDefault();
+      if (document.querySelector('#buy').checked && document.querySelector('#shy').checked && !document.querySelector('#bake').checked) {
+        window.advanced = true;
+        document.querySelector('main').innerHTML = '<h1>Prescreener completed</h1>';
+      }
+    };
+  });
+  const harvested = await harvestControls(client, opts);
+  assert.equal(harvested.controls.find(c => c.id === 'google').isSubmitOrNext, false);
+  assert.equal(harvested.controls.find(c => c.id === 'email').isSubmitOrNext, false);
+  assert.equal(harvested.nextButton.id, 'next');
+  const result = await runner.tryExecuteFastPath(0, { ...opts, allowSubmit:true, bidi:client,
+    sleepFn:async ms => {
+      if (ms === 1500) await page.evaluate(() => {
+        document.querySelector('#next').outerHTML = '<button id="next" type="submit" style="margin-top:1100px">Next</button>';
+      });
+    },
+  });
+  assert.equal(result.handled, true, JSON.stringify(result));
+  assert.equal(result.nextClicked, true);
+  assert.equal(await page.evaluate(() => window.advanced), true, 'Next must submit verified checkbox answers after re-render and scrolling');
+  assert.equal(await page.evaluate(() => window.authClicks), 0, 'never open an OAuth popup');
+});
+
+test('same-URL prescreener steps with reused input names each advance after all checkbox groups are verified', async () => {
+  runner.resetNextGuard();
+  await load('<main id="steps"></main>');
+  await page.evaluate(() => {
+    window.step = 1; window.submissions = [];
+    function render() {
+      document.getElementById('steps').innerHTML = `<form>
+        <fieldset id="first"><legend>Choose a quadrant for step ${window.step}</legend>
+          <label><input type="checkbox" id="alpha" name="q1">Alpha</label>
+          <label><input type="checkbox" id="beta" name="q1">Beta</label></fieldset>
+        <fieldset id="second"><legend>Choose a constellation for step ${window.step}</legend>
+          <label><input type="checkbox" id="gamma" name="q2">Gamma</label>
+          <label><input type="checkbox" id="delta" name="q2">Delta</label></fieldset>
+        <button type="submit" id="next">Next</button></form>`;
+      document.querySelector('form').onsubmit = e => {
+        e.preventDefault();
+        if (!document.getElementById('alpha').checked || !document.getElementById('gamma').checked) return;
+        window.submissions.push(window.step);
+        window.step++;
+        render();
+      };
+    }
+    render();
+  });
+  for (const step of [1, 2, 3]) {
+    const result = await runner.tryExecuteFastPath(0, { ...opts, allowSubmit:true, bidi:client });
+    assert.equal(result.handled, true, JSON.stringify(result));
+    assert.equal(result.questionsAnswered, 2);
+    assert.equal(result.nextClicked, true);
+    assert.equal(await page.evaluate(() => window.step), step + 1, 'same URL and input names must not mask a new question');
+  }
+  assert.deepEqual(await page.evaluate(() => window.submissions), [1, 2, 3]);
+});
+
+test('runner reports an unadvanced Next and validation diagnostics instead of successful submission', async () => {
+  runner.resetNextGuard();
+  await load(`<title>Prescreener</title>${checkboxPage}<button id="next" type="button">Next</button><div id="errors"></div>`);
+  await page.evaluate(() => {
+    window.nextClicks = 0;
+    document.querySelector('#next').onclick = () => {
+      window.nextClicks++;
+      document.querySelector('#errors').innerHTML = '<h3 role="alert">Please answer all questions</h3><p class="validation-error">At least one answer is required</p>';
+    };
+  });
+  const logs = [];
+  const beforeNext = await runner.scanPageForUnanswered(client, 'fixture');
+  const result = await runner.tryExecuteFastPath(0, { ...opts, allowSubmit:true, bidi:client, logFn:line => logs.push(line) });
+  assert.equal(result.scan.sig, beforeNext.sig, 'validation headings must not count as a new question');
+  assert.equal(result.handled, false, 'a trusted click alone is not successful submission');
+  assert.equal(result.reason, 'validation_unanswered');
+  assert.equal(result.nextClicked, true);
+  assert.equal(result.nextAdvanced, false);
+  assert.equal(await page.evaluate(() => window.nextClicks), 1);
+  const diagnostic = JSON.parse(logs.find(line => line.startsWith('[fastpath] next_result ')).split('next_result ')[1]);
+  assert.equal(diagnostic.before.url, 'about:blank');
+  assert.equal(diagnostic.before.title, 'Prescreener');
+  assert.equal(diagnostic.after.url, diagnostic.before.url);
+  assert.equal(diagnostic.validationErrorCount, 1);
+  assert.equal(diagnostic.target.tag, 'button');
+});
+
+test('runner rechecks questions revealed during pre-submit dwell before clicking Next', async () => {
+  runner.resetNextGuard();
+  await load(`${checkboxPage}<div id="dependent"></div><button id="next" type="button">Next</button>`);
+  await page.evaluate(() => { window.nextClicks = 0; document.querySelector('#next').onclick = () => window.nextClicks++; });
+  let revealed = false;
+  const result = await runner.tryExecuteFastPath(0, { ...opts, allowSubmit:true, bidi:client,
+    sleepFn:async ms => {
+      if (ms === 1500 && !revealed) {
+        revealed = true;
+        await page.evaluate(() => {
+          document.querySelector('#dependent').innerHTML = '<label>Describe the quantum flux<textarea id="essay" required></textarea></label>';
+          document.querySelector('#next').style.marginTop = '1000px';
+        });
+      }
+    },
+  });
+  assert.equal(result.handled, false);
+  assert.equal(await page.evaluate(() => window.nextClicks), 0, 'fresh pending groups must prevent premature submission');
+});
+
+test('logged-out marketing registration buttons are not survey navigation', async () => {
+  const harvested = await load(`<main><div id="singleSignOnBox">
+    <button type="submit">Continue with Google</button><button type="submit">Continue with Email</button>
+    <button type="submit">Log In</button></div><section><button type="submit">Join Swagbucks</button></section></main>`);
+  assert.equal(harvested.nextButton, null, 'registration cannot be a replacement for excluded OAuth navigation');
+});
+
+test('runner tolerates a transient empty post-Next scan and verifies the resulting page', async () => {
+  runner.resetNextGuard();
+  await load(`<main>${checkboxPage}<button id="next" type="button">Next</button></main>`);
+  await page.evaluate(() => { document.querySelector('#next').onclick = () => { document.querySelector('main').innerHTML = '<h1>Prescreener completed</h1>'; }; });
+  let scans = 0;
+  const transientClient = { ...client, evaluate:async (expression, context) => {
+    if (expression === runner.SCAN_EXPR && ++scans === 2) return null;
+    return client.evaluate(expression, context);
+  } };
+  const result = await runner.tryExecuteFastPath(0, { ...opts, allowSubmit:true, bidi:transientClient });
+  assert.equal(result.handled, true, JSON.stringify(result));
+  assert.equal(result.nextAdvanced, true);
+  assert.equal(scans, 3);
+});
+
+test('a genuinely unchanged page keeps the two-click budget after checkbox answers are verified', async () => {
+  runner.resetNextGuard();
+  await load(`${checkboxPage}<button id="next" type="button">Next</button>`);
+  await page.evaluate(() => { window.nextClicks = 0; document.querySelector('#next').onclick = () => window.nextClicks++; });
+  const original = await runner.scanPageForUnanswered(client, 'fixture');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await runner.tryExecuteFastPath(0, { ...opts, allowSubmit:true, bidi:client });
+    assert.equal(result.handled, false);
+    assert.equal(result.reason, 'next_not_advancing');
+    const current = await runner.scanPageForUnanswered(client, 'fixture');
+    assert.equal(current.sig, original.sig, 'checked state must not reset navigation identity');
+  }
+  assert.equal(await page.evaluate(() => window.nextClicks), 2, 'third blind click must be blocked');
+});
+
 const groupFor = (h, semantic) => h.questionGroups.find(g => g.semanticType === semantic);
 const choicePage = `<fieldset id="gender"><legend>What is your gender?</legend><label><input id="male" name="g" type="radio" value="m">Male</label><label><input id="female" name="g" type="radio" value="f">Female</label></fieldset>`;
 const checkboxPage = `<fieldset id="words" data-min-selections="2" data-max-selections="2"><legend>Which two words rhyme with "cry"?</legend><label><input id="buy" type="checkbox" name="buy" value="b">Buy</label><label><input id="shy" type="checkbox" name="shy" value="s">Shy</label><label><input id="bake" type="checkbox" name="bake" value="k" checked>Bake</label><label><input id="none" type="checkbox" value="none">None of the above</label><label><input id="disabled" type="checkbox" disabled>Disabled</label></fieldset>`;
