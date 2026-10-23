@@ -1203,6 +1203,11 @@ function evaluateTypedGroup(group, persona) {
     const positive = options.find(o => /^agree$|^satisfied$|^likely$/i.test(o.label || ''));
     if (positive) legacy = { canHandle: true, targetControl: positive, confidence: 0.9, reason: 'binary_opinion_scale' };
   }
+  // Native dropdowns already expose enabled options with stable IDs and stored values.
+  // Preserve persona/attention-check matches; otherwise use the first enabled option.
+  if (!legacy.canHandle && (group.semanticType === 'dropdown' || group.widgetType === 'select')) {
+    legacy = { canHandle: true, targetControl: options[0], confidence: 0.75, reason: 'dropdown_first_option_fallback' };
+  }
   // Single-choice questions need the same last-resort answer as checkboxes.
   // Enabled options are already filtered above; never default to an exclusive choice.
   if (!legacy.canHandle && group.semanticType === 'single_choice') {

@@ -363,10 +363,48 @@ console.log("[test] 6. unknown typed single-choice questions use the first enabl
   assert.equal(result.targetControl, undefined);
   assert.equal(evaluateControls({ ...group, options: group.options.slice(0, 2) }).canHandle, false);
   assert.equal(evaluateControls({ ...group, options: [group.options[0]] }).reason, 'no_enabled_options');
-  assert.equal(evaluateControls({ ...group, semanticType: 'dropdown' }).canHandle, false);
   const matched = evaluateControls({ ...group, title: 'Please choose "Option Beta".' });
   assert.deepEqual(matched.answer, { type: 'single', optionId: 'beta' });
   assert.equal(matched.confidence, 0.99);
+}
+
+console.log("[test] 7. typed dropdowns preserve persona matches and fall back to the first enabled option");
+{
+  const group = {
+    questionGroupId: 'dropdown', semanticType: 'dropdown', widgetType: 'select',
+    title: 'Select the cosmic quadrant',
+    options: [
+      { optionId:'disabled', role:'option', label:'Unavailable', value:'unavailable', disabled:true },
+      { optionId:'alpha', role:'option', label:'Option Alpha', value:'alpha-store' },
+      { optionId:'beta', role:'option', label:'Option Beta', value:'beta-store' },
+    ],
+  };
+  for (const variant of [group, { ...group, semanticType:'single_choice' }]) {
+    const result = evaluateControls(variant);
+    assert.equal(result.canHandle, true);
+    assert.deepEqual(result.answer, { type:'single', optionId:'alpha' });
+    assert.equal(result.confidence, 0.75);
+    assert.equal(result.reason, 'dropdown_first_option_fallback');
+    assert.equal(result.targetControl, undefined);
+  }
+  const matched = evaluateControls({ ...group, title:'Which state do you reside in?', options:[
+    { optionId:'ca', role:'option', label:'California', value:'CA-store' },
+    { optionId:'oh', role:'option', label:'Ohio', value:'OH-store' },
+  ] });
+  assert.deepEqual(matched.answer, { type:'single', optionId:'oh' });
+  assert.ok(matched.confidence >= 0.85);
+  assert.notEqual(matched.reason, 'dropdown_first_option_fallback');
+  const multiple = evaluateControls({ ...group, multiple:true });
+  assert.deepEqual(multiple.answer, { type:'set', optionIds:['alpha'] });
+  assert.equal(multiple.confidence, 0.75);
+  const exclusive = evaluateControls({ ...group, options:[
+    { optionId:'none', role:'option', label:'None of the above', value:'none', exclusive:true },
+    ...group.options,
+  ] });
+  assert.deepEqual(exclusive.answer, { type:'single', optionId:'none' }, 'dropdowns use the first enabled option');
+  for (const options of [[], [group.options[0]]]) {
+    assert.deepEqual(evaluateControls({ ...group, options }), { canHandle:false, reason:'no_enabled_options' });
+  }
 }
 
 console.log("PASS: test_system1_decision");

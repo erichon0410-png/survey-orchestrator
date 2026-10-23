@@ -167,6 +167,58 @@ for (const [name, html, check] of [
     await check();
   });
 }
+test('dropdown persona match sets the stored value and dispatches bubbling input/change events', async () => {
+  const h = await load(`<label for="state">Which state do you reside in?</label><select id="state" required>
+    <option value="">Choose</option><option id="california" value="CA-store">California</option>
+    <option id="ohio" value="OH-store">Ohio</option></select>`);
+  const g = groupFor(h, 'dropdown');
+  const d = evaluateControls(h);
+  assert.deepEqual(d.answer, { type:'single', optionId:'ohio' });
+  assert.ok(d.confidence >= 0.85, 'persona heuristic must win over the first option');
+  await page.evaluate(() => {
+    window.selectEvents = [];
+    for (const type of ['input', 'change']) document.body.addEventListener(type, e => {
+      window.selectEvents.push({ type:e.type, value:e.target.value, bubbles:e.bubbles });
+    });
+  });
+  const result = await runner.executeTypedAnswer(client, g, d.answer, opts);
+  assert.equal(result.verified, true, result.reason);
+  assert.deepEqual(result.state, { optionId:'ohio' });
+  assert.equal(await page.inputValue('#state'), 'OH-store');
+  assert.deepEqual(await page.evaluate(() => window.selectEvents), [
+    { type:'input', value:'OH-store', bubbles:true },
+    { type:'change', value:'OH-store', bubbles:true },
+  ]);
+});
+
+test('unmatched dropdown skips placeholders and disabled options, then executes and verifies the fallback', async () => {
+  const h = await load(`<label for="quadrant">Select the cosmic quadrant</label><select id="quadrant" required>
+    <option value="">Choose</option><option value="-1">Select one</option>
+    <option value="unavailable" disabled>Unavailable</option>
+    <optgroup label="Unavailable group" disabled><option value="blocked">Blocked</option></optgroup>
+    <option value="alpha-store">Option Alpha</option><option value="beta-store">Option Beta</option></select>`);
+  const g = groupFor(h, 'dropdown');
+  assert.deepEqual(g.options.map(o => [o.label, o.value, o.disabled]), [
+    ['Unavailable', 'unavailable', true], ['Blocked', 'blocked', true],
+    ['Option Alpha', 'alpha-store', false], ['Option Beta', 'beta-store', false],
+  ]);
+  const alpha = g.options.find(o => o.value === 'alpha-store');
+  assert.equal(alpha.optionId, 'quadrant:option:alpha-store:0');
+  const d = evaluateControls(h);
+  assert.equal(d.canHandle, true);
+  assert.deepEqual(d.answer, { type:'single', optionId:alpha.optionId });
+  assert.equal(d.confidence, 0.75);
+  assert.equal(d.reason, 'dropdown_first_option_fallback');
+  const result = await runner.tryExecuteFastPath(0, { ...opts, bidi:client });
+  assert.equal(result.handled, true, JSON.stringify(result));
+  assert.equal(result.nextClicked, false);
+  assert.ok(reads >= 3, 'must re-harvest to verify the selected option');
+  assert.equal(await page.inputValue('#quadrant'), 'alpha-store');
+  const observed = groupFor(await harvestControls(client, opts), 'dropdown');
+  assert.equal(observed.currentState.optionId, alpha.optionId);
+  assert.equal(observed.isComplete, true);
+});
+
 test('runner rejects a select change reverted by the page and never submits', async () => {
   await load(selectPage + '<button id="next" type="submit">Next</button>');
   await page.evaluate(() => { document.querySelector('select').onchange = e => {e.target.value = '';}; window.nextClicks=0; document.querySelector('button').onclick=()=>window.nextClicks++; });
