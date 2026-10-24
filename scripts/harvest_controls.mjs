@@ -211,6 +211,54 @@ export function getHarvestScript() {
 }
 
 /**
+ * Evaluate the native harvester in root-first context order. Keep DOM identities
+ * unchanged: sourceContextId disambiguates identical IDs in different frames.
+ * Returns a raw snapshot compatible with harvestControls' readiness/formatting.
+ * @param {{evaluate: Function, contexts: Array}} options
+ */
+export async function harvestMultiContext({ evaluate, contexts }) {
+  const merged = { controls: [], questionGroups: [], consentCheckboxes: [],
+    question: '', url: '', isConsentPage: false,
+    diagnostics: { readyState: 'complete', candidateCount: 0, nativeFieldCount: 0,
+      iframeCount: 0, contextCount: contexts.length, failedContexts: 0 } };
+  const script = getHarvestScript();
+  const tag = (unit, contextId) => {
+    const tagged = { ...unit, sourceContextId: contextId };
+    if (Array.isArray(unit.options)) tagged.options = unit.options.map(option => tag(option, contextId));
+    if (Array.isArray(unit.rows)) tagged.rows = unit.rows.map(row => tag(row, contextId));
+    if (unit.control) tagged.control = tag(unit.control, contextId);
+    return tagged;
+  };
+  for (const { contextId } of contexts) {
+    try {
+      const raw = await evaluate(script, contextId);
+      const controls = Array.isArray(raw) ? raw : (raw?.controls || []);
+      merged.controls.push(...controls.map(control => tag(control, contextId)));
+      merged.questionGroups.push(...(raw?.questionGroups || []).map(group => tag(group, contextId)));
+      merged.consentCheckboxes.push(...(raw?.consentCheckboxes || []).map(control => tag(control, contextId)));
+      merged.url ||= raw?.url || '';
+      merged.question ||= raw?.question || '';
+      merged.isConsentPage ||= raw?.isConsentPage === true;
+      for (const [key, value] of Object.entries(raw?.diagnostics || {})) {
+        if (key === 'contextCount' || key === 'failedContexts') continue;
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          merged.diagnostics[key] = (merged.diagnostics[key] || 0) + value;
+        }
+      }
+      const state = raw?.diagnostics?.readyState;
+      if (state === 'loading' || (state === 'interactive' && merged.diagnostics.readyState !== 'loading')) {
+        merged.diagnostics.readyState = state;
+      }
+    } catch {
+      // Frames can close or navigate between getTree and evaluate. Keep other
+      // contexts usable, without logging page data or transient frame errors.
+      merged.diagnostics.failedContexts++;
+    }
+  }
+  return merged;
+}
+
+/**
  * Formats an array of harvested controls into a compact, human/LLM-readable table.
  */
 export function formatControlsTable(controls) {
