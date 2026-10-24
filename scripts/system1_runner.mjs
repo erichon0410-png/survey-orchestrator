@@ -5,14 +5,15 @@
 // non-autoregressive execution pass.
 
 import path from "node:path";
-import { harvestControls } from "./harvest_controls.mjs";
+import { harvestControls, harvestMultiContext } from "./harvest_controls.mjs";
+import { enumerateContexts } from "./frame_traversal.mjs";
 import { evaluateControls, evaluateControlsNeural, MEI_LIN_CHEN_PERSONA } from "./system1_decision.mjs";
 import { getPacingSchedule, sleep, enforcePageDwell } from "./human_pacer.mjs";
 import { stealthClick, getVirtualCursorScript } from "./stealth_mouse.mjs";
 import { selectPageTarget, withBidiClient, createBidiSend, connectBidi } from "./cdp_readonly.mjs";
 import { isRewardPortalHost } from "./platform_lock.mjs";
 import { browserActions } from "./bidi_control.mjs";
-import { executeTypedAnswer } from "./typed_control_runner.mjs";
+import { executeTypedAnswer, resolveTarget } from "./typed_control_runner.mjs";
 import { answerMatchesState } from "./control_answers.mjs";
 export { executeTypedAnswer } from "./typed_control_runner.mjs";
 
@@ -25,6 +26,32 @@ function asBidi(client) {
   };
 }
 
+
+/** Preserve existing readiness retries/normalization while evaluating each
+ * snapshot across the selected tab's frames. Re-enumerate on every refresh so
+ * newly attached frames are visible and detached ones cannot poison the queue.
+ */
+async function harvestRunnerControls(client, options = {}) {
+  if (typeof client === 'function' || typeof client.targets !== 'function') {
+    return harvestControls(client, options);
+  }
+  const rootContextId = resolveTarget(null, options).contextId;
+  return harvestControls({ evaluate: async () => {
+    const contexts = await enumerateContexts({ targets: await client.targets(), rootContextId });
+    return harvestMultiContext({ contexts,
+      // BidiClient.evaluate accepts the context ID string, not a target object.
+      evaluate: (expression, contextId) => client.evaluate(expression, contextId),
+    });
+  } }, options);
+}
+
+function sourceOptions(control, options = {}) {
+  return { ...options, context: resolveTarget(control, options).contextId };
+}
+
+function clickInSourceContext(client, control, options = {}) {
+  return stealthClick(client, control, sourceOptions(control, options));
+}
 
 // --- Next-click guard -------------------------------------------------------
 // Clicking Next/Continue on a page that did not advance (validation error or
@@ -196,8 +223,9 @@ export async function withCDPSession(port, options = {}, fn) {
 
 export async function clickAndVerifyControl(client, ctrl, options = {}) {
   const bidi = asBidi(client);
+  options = sourceOptions(ctrl, options);
   const context = options.context;
-  await stealthClick(client, ctrl, options);
+  await clickInSourceContext(client, ctrl, options);
   if (ctrl && (ctrl.role === "checkbox" || ctrl.role === "radio" || ctrl.type === "checkbox" || ctrl.type === "radio" || ctrl.tag === "div" || ctrl.role === "button" || ctrl.role === "option")) {
     try {
       const verifyRes = await bidi.evaluate(`(() => {
@@ -254,7 +282,7 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
   const answeredLabels = [];
   const pendingGroups = snapshot => (snapshot.questionGroups || []).filter(g => {
     if (g.isVisible === false) return false;
-    const prior = completed.get(g.questionGroupId);
+    const prior = completed.get(JSON.stringify([g.sourceContextId, g.questionGroupId]));
     return prior ? !answerMatchesState(g, prior) : !g.isComplete;
   });
   for (let iteration = 0; iteration < 50; iteration++) {
@@ -274,7 +302,7 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
         pacedMs += 1500;
         // Dependencies/animations can finish during the submit dwell. Verify
         // every answer again and use the newly harvested navigation target.
-        harvested = await harvestControls(client, { context:options.context });
+        harvested = await harvestRunnerControls(client, { context:options.context });
         if (harvested.harvestReady === false) return { handled:false,
           reason:harvested.pageState === 'dashboard' ? 'survey_returned_dashboard' : 'no_question_groups',
           questionsAnswered };
@@ -282,9 +310,10 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
         if (!harvested.nextButton || harvested.nextButton.disabled) {
           return { handled:false, reason:'next_missing_or_disabled', questionsAnswered };
         }
-        const guard = await guardNextClick(client, { strict: true, context: options.context });
+        const nextOptions = sourceOptions(harvested.nextButton, options);
+        const guard = await guardNextClick(client, { ...nextOptions, strict: true });
         if (!guard.allow) return { handled: false, reason: guard.reason, scan: guard.scan, questionsAnswered };
-        await stealthClick(client, harvested.nextButton, options);
+        await clickInSourceContext(client, harvested.nextButton, options);
         nextClicked = true;
         // A pointer click is not proof of submission. Wait for a URL or question
         // schema change (including same-URL SPA steps), without clicking again.
@@ -292,13 +321,13 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
         for (const delay of [100, 250, 500, 1000]) {
           await sleepFn(delay);
           pacedMs += delay;
-          try { after = await scanPageForUnanswered(client, options.context); } catch { continue; }
+          try { after = await scanPageForUnanswered(client, nextOptions.context); } catch { continue; }
           if (after?.sig && (after.sig !== guard.scan?.sig || after.errors?.length || after.textHit)) break;
         }
         const validationErrorCount = after?.errors?.length || 0;
         const nextAdvanced = !!(guard.scan?.sig && after?.sig && after.sig !== guard.scan.sig && !validationErrorCount);
         (options.logFn || console.log)(`[fastpath] next_result ${JSON.stringify({
-          context:options.context ?? null,
+          context:nextOptions.context ?? null,
           target:{ tag:harvested.nextButton.tag, selector:harvested.nextButton.selector },
           before:{ url:guard.scan?.url, title:guard.scan?.title },
           after:{ url:after?.url, title:after?.title }, nextAdvanced, validationErrorCount,
@@ -329,7 +358,7 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
     const result = await executeTypedAnswer(client, group, decision.answer, options);
     if (!result.verified) return { handled:false, reason:result.reason || 'verification_failed', questionsAnswered };
     harvested = result.harvested;
-    completed.set(group.questionGroupId, decision.answer);
+    completed.set(JSON.stringify([group.sourceContextId, group.questionGroupId]), decision.answer);
     decisions.push(decision);
     answeredLabels.push(decision.answer.type === 'single'
       ? group.options.find(o => o.optionId === decision.answer.optionId)?.label || decision.answer.optionId
@@ -340,7 +369,7 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
     await sleepFn(postDwell);
     pacedMs += postDwell;
     // Re-read after post-action dwell to catch asynchronous dependencies/reverts.
-    harvested = await harvestControls(client, { context: options.context });
+    harvested = await harvestRunnerControls(client, { context: options.context });
   }
   return { handled:false, reason:'dependent_question_limit', questionsAnswered };
 }
@@ -361,7 +390,7 @@ async function runFastPath(client, options = {}) {
   // 1. Harvest in-page controls
   let harvested;
   try {
-    harvested = await harvestControls(client, {
+    harvested = await harvestRunnerControls(client, {
       context, sleepFn, logFn: options.logFn, maxAttempts: options.harvestMaxAttempts,
     });
   } catch (err) {
@@ -411,10 +440,10 @@ async function runFastPath(client, options = {}) {
     }
     const consentDwell = 500 + Math.floor(Math.random() * 500);
     await sleepFn(consentDwell);
-    const guard = await guardNextClick(bidi, { context });
+    const guard = await guardNextClick(bidi, sourceOptions(harvested.nextButton, options));
     if (!guard.allow) return { handled: false, reason: guard.reason, scan: guard.scan };
     console.log(`[fastpath] Consent page: clicking actual next button: "${harvested.nextButton.label}"`);
-    await stealthClick(client, harvested.nextButton, { ...options, isIframe: options.isIframe });
+    await clickInSourceContext(client, harvested.nextButton, { ...options, isIframe: options.isIframe });
     return {
       handled: true,
       action: "consent_page_submitted",
@@ -492,7 +521,7 @@ async function runFastPath(client, options = {}) {
               inp.dispatchEvent(new Event("input", { bubbles: true }));
               inp.dispatchEvent(new Event("change", { bubbles: true }));
               return true;
-            })()`, context);
+            })()`, resolveTarget(groupDecision.targetControl, options).contextId);
         } else if (groupDecision.targetControl?.role === "option" || groupDecision.targetControl?.tag === "option") {
           const optVal = groupDecision.targetControl.value;
           const selCss = groupDecision.targetControl.selector || grp.selector;
@@ -503,7 +532,7 @@ async function runFastPath(client, options = {}) {
               sel.dispatchEvent(new Event("input", { bubbles: true }));
               sel.dispatchEvent(new Event("change", { bubbles: true }));
               return true;
-            })()`, context);
+            })()`, resolveTarget(groupDecision.targetControl, options).contextId);
         } else {
           await clickAndVerifyControl(client, groupDecision.targetControl, { ...options, isIframe: options.isIframe });
         }
@@ -519,7 +548,7 @@ async function runFastPath(client, options = {}) {
     // Re-harvest to verify ALL groups are now answered before submitting.
     let postHarvest = null;
     try {
-      postHarvest = await harvestControls(client, { context });
+      postHarvest = await harvestRunnerControls(client, { context });
     } catch (e) {
       console.log(`[fastpath] Post-action re-harvest failed: ${e.message}`);
     }
@@ -548,7 +577,7 @@ async function runFastPath(client, options = {}) {
       for (const cb of consentCbs) {
         if (!cb.checked) {
           await sleepFn(400);
-          await stealthClick(client, cb, { ...options, isIframe: options.isIframe });
+          await clickInSourceContext(client, cb, { ...options, isIframe: options.isIframe });
           totalPacedMs += 400;
         }
       }
@@ -558,19 +587,19 @@ async function runFastPath(client, options = {}) {
     let nextButton = postHarvest?.nextButton || harvested.nextButton;
     if (!nextButton && options.allowSubmit !== false) {
       try {
-        const refreshed = await harvestControls(client, { context });
+        const refreshed = await harvestRunnerControls(client, { context });
         if (refreshed?.nextButton) nextButton = refreshed.nextButton;
       } catch {}
     }
 
     let nextClicked = false;
     if (nextButton && options.allowSubmit !== false) {
-      const g = await guardNextClick(bidi, { context });
+      const g = await guardNextClick(bidi, sourceOptions(nextButton, options));
       if (!g.allow) return { handled: false, reason: g.reason, scan: g.scan, questionsAnswered, answeredLabels };
       const preSubmitDwell = 1500 + Math.floor(Math.random() * 1000);
       await sleepFn(preSubmitDwell);
       totalPacedMs += preSubmitDwell;
-      await stealthClick(client, nextButton, { ...options, isIframe: options.isIframe });
+      await clickInSourceContext(client, nextButton, { ...options, isIframe: options.isIframe });
       nextClicked = true;
     }
 
@@ -610,11 +639,11 @@ async function runFastPath(client, options = {}) {
     if (nextBtn && actionableCount === 0) {
       // Pure interstitial page — but re-scan first: a "Continue" with hidden/unharvested
       // unanswered questions or a validation error must not be clicked blindly.
-      const ig = await guardNextClick(bidi, { strict: true, context });
+      const ig = await guardNextClick(bidi, { ...sourceOptions(nextBtn, options), strict: true });
       if (!ig.allow) return { handled: false, reason: ig.reason, scan: ig.scan };
       const interstitialDwell = 2000 + Math.floor(Math.random() * 2000);
       await sleepFn(interstitialDwell);
-      await stealthClick(client, nextBtn, { ...options, isIframe: options.isIframe });
+      await clickInSourceContext(client, nextBtn, { ...options, isIframe: options.isIframe });
       return {
         handled: true,
         action: "interstitial_advance",
@@ -693,7 +722,7 @@ async function runFastPath(client, options = {}) {
         inp.dispatchEvent(new Event("change", { bubbles: true }));
         inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
         return true;
-      })()`, context);
+      })()`, resolveTarget(targetControl, options).contextId);
   } else if (targetControl.role === "option" || targetControl.tag === "option") {
     const optVal = targetControl.value;
     const selCss = targetControl.selector;
@@ -705,7 +734,7 @@ async function runFastPath(client, options = {}) {
         sel.dispatchEvent(new Event("input", { bubbles: true }));
         sel.dispatchEvent(new Event("change", { bubbles: true }));
         return true;
-      })()`, context);
+      })()`, resolveTarget(targetControl, options).contextId);
   } else {
     const targetsToClick = Array.isArray(decision.targetControls) && decision.targetControls.length > 0
       ? decision.targetControls
@@ -740,7 +769,7 @@ async function runFastPath(client, options = {}) {
   let nextButton = harvested.nextButton;
   if ((!nextButton || nextButton.disabled) && options.allowSubmit !== false) {
     try {
-      const refreshed = await harvestControls(client, { context });
+      const refreshed = await harvestRunnerControls(client, { context });
       if (refreshed?.nextButton && !refreshed.nextButton.disabled) {
         nextButton = refreshed.nextButton;
       }
@@ -752,10 +781,10 @@ async function runFastPath(client, options = {}) {
       await sleepFn(schedule.preSubmitDwellMs);
       totalPacedMs += schedule.preSubmitDwellMs;
     }
-    const sg = await guardNextClick(bidi, { context });
+    const sg = await guardNextClick(bidi, sourceOptions(nextButton, options));
     if (!sg.allow) return { handled: false, reason: sg.reason, scan: sg.scan };
     console.log(`[fastpath] Clicking next button: "${nextButton.label}"`);
-    await stealthClick(client, nextButton, { ...options, isIframe: options.isIframe });
+    await clickInSourceContext(client, nextButton, { ...options, isIframe: options.isIframe });
     nextClicked = true;
   }
 

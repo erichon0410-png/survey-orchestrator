@@ -28,6 +28,7 @@ describe('frame_traversal', () => {
     const root = { contextId: 'root-1', url: 'https://host.com/survey', type: 'tab' };
     const targets = [root, ...['about:blank', 'chrome://extensions/', 'moz-extension://abc/', 'data:text/html,question'].map((url, i) => ({ contextId: `skip-${i}`, url, type: 'iframe' }))];
     assert.deepEqual(await enumerateContexts({ targets, rootContextId: 'root-1' }), [root]);
-    assert.deepEqual(await enumerateContexts({ targets: [targets[1]], rootContextId: 'skip-0' }), [], 'a filtered active root must not bypass the content filter');
+    const blankRoot = { contextId: 'new-tab', url: 'about:blank', type: 'tab' };
+    assert.deepEqual(await enumerateContexts({ targets: [blankRoot], rootContextId: 'new-tab' }), [blankRoot], 'retain the selected root during transient navigation, as required by the plan');
   });
 });

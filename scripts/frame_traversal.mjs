@@ -36,8 +36,10 @@ export async function enumerateContexts({ targets, rootContextId }) {
   };
   const seen = new Set();
   return [root, ...flat.filter(node => node !== root)]
-    .filter(node => node.contextId && node.url && !SKIP_URLS.test(node.url)
-      && CONTENT_TYPES.has(node.type) && belongsToRoot(node)
+    // Keep the explicitly selected root even during an about:blank redirect;
+    // URL/type filtering applies to descendants, not the caller's active root.
+    .filter(node => (node === root || (node.contextId && node.url && !SKIP_URLS.test(node.url)
+      && CONTENT_TYPES.has(node.type) && belongsToRoot(node)))
       && !seen.has(node.contextId) && seen.add(node.contextId))
     .map(({ contextId, url, type }) => ({ contextId, url, type }));
 }

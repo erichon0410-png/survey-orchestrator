@@ -3,28 +3,39 @@ import { calculateJitter, stealthClick } from './stealth_mouse.mjs';
 import { browserActions } from './bidi_control.mjs';
 import { answerMatchesState, validateTypedAnswer } from './control_answers.mjs';
 
+/** Resolve routing independently of DOM identity/coordinates. The harvested
+ * source wins over the selected root; legacy single-context callers still work.
+ */
+export function resolveTarget(control, { contextId, context } = {}) {
+  return { ...control, contextId: control?.sourceContextId ?? contextId
+    ?? (typeof context === 'object' ? context?.contextId : context) };
+}
+
 /** Apply an ID/value answer through its widget, then verify fresh application state.
  * No transport ownership: uses only the caller's already-connected BiDi client.
  */
 export async function executeTypedAnswer(client, group, answer, options = {}) {
   const error = validateTypedAnswer(group, answer);
   if (error) return { verified: false, reason: error };
-  const actions = browserActions(client, options.context);
+  const source = group.sourceContextId ? group : (group.control || group.options?.[0] || group);
+  options = { ...options, context: resolveTarget(source, options).contextId };
   let harvested;
   const find = unit => {
     if (!harvested) return unit;
     const root = harvested.questionGroups.find(g => g.questionGroupId === group.questionGroupId);
     return unit.rowId ? root?.rows?.find(row => row.rowId === unit.rowId) : root;
   };
-  async function readBack() {
+  async function readBack(context = options.context) {
     // A separate evaluate after the action lets framework change handlers settle.
     await (options.sleepFn || (ms => new Promise(resolve => setTimeout(resolve, ms))))(options.settleMs ?? 50);
-    harvested = await harvestControls(client, { context: options.context });
+    harvested = await harvestControls(client, { context });
   }
   async function clickOption(unit, id, desired) {
     const current = find(unit);
     const control = current?.options.find(o => o.optionId === id);
     if (!control || control.disabled) throw new Error('option_missing_or_disabled');
+    const context = resolveTarget(control, options).contextId;
+    const actions = browserActions(client, context);
     // optionId is the literal DOM ID, or a unique CSS path for ID-less controls
     // (see collectQuestionGroups). Resolve that identity in the selected context
     // now: cached selectors, labels and coordinates can point at another question.
@@ -104,7 +115,7 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
     })()`);
     if (!resolved?.ok || resolved.coordinateFallback) {
       (options.logFn || console.log)(`[typed-controls] ${resolved?.coordinateFallback ? 'coordinate_fallback' : 'resolution_failed'} ${JSON.stringify({
-        context:options.context ?? null, optionId:id ?? null, selector:control.selector ?? null,
+        context:context ?? null, optionId:id ?? null, selector:control.selector ?? null,
         reason:resolved?.reason ?? null, diagnostics:resolved?.diagnostics ?? null,
       })}`);
     }
@@ -113,9 +124,9 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
     // retargeting. Keep the trusted pointer path and verify framework state below.
     if (resolved.checked !== desired) {
       const target = calculateJitter(resolved.box, options.jitterFactor ?? 0.4);
-      await stealthClick(client, target, options);
+      await stealthClick(client, target, { ...options, context });
     }
-    await readBack();
+    await readBack(context);
     const observed = find(unit)?.options.find(o => o.optionId === id);
     if (!observed || !!(observed.checked || observed.selected) !== desired) throw new Error('verification_failed:checked_state');
   }
@@ -123,6 +134,8 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
     const current = find(unit);
     const control = current?.control || current?.options[0];
     if (!control) throw new Error('missing_control');
+    const context = resolveTarget(control, options).contextId;
+    const actions = browserActions(client, context);
     const result = await actions.evaluate(`(() => {
       const inp = document.querySelector(${JSON.stringify(control.selector || current.selector)});
       if (!inp || inp.disabled || inp.readOnly || inp.getAttribute('aria-disabled') === 'true') return { ok:false, reason:'missing_or_disabled_input' };
@@ -147,7 +160,7 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
       return { ok:true, valid:inp.checkValidity() };
     })()`);
     // Always re-harvest after an attempted action, even if the page rejects it.
-    await readBack();
+    await readBack(context);
     if (!result?.ok) throw new Error(result?.reason || 'widget_action_failed');
     if (result.valid === false) throw new Error('verification_failed:browser_validation');
   }
