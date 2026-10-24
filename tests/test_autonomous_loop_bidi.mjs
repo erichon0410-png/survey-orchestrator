@@ -172,6 +172,16 @@ await test('discovery enumerates BiDi contexts and preserves iframe identity and
   assert.ok(peer.commands.length >= 2, 'enumerate contexts using the bootstrapped client');
 });
 
+await test('portal.prdgforward is an active third-party target, not a dashboard or blocked host', async t => {
+  const { peer, loop } = await fixture(t);
+  const portal = { context: 'portal', url: 'https://portal.prdgforward.com/r/fixture', children: [] };
+  peer.contexts = [dashboard, portal];
+  const target = await loop.isSurveyOpen(port);
+  assert.equal(target.context, portal.context);
+  assert.equal(target.url, portal.url);
+  assert.ok(peer.commands.every(c => c.method === 'browsingContext.getTree'));
+});
+
 await test('dashboard and unavailable sessions still report no active survey', async t => {
   const { peer, loop, bidi } = await fixture(t);
   peer.contexts = [dashboard];
@@ -199,6 +209,31 @@ await test('page signature decodes script.evaluate values and keeps error fallba
   assert.equal(await loop.getPageSignature(port, survey), '');
   peer.evaluateValue = () => { throw new Error('Evaluation failed'); };
   assert.equal(await loop.getPageSignature(port, survey), '');
+});
+
+await test('dashboard return during fastpath skips interstitial, vision and modal recovery', async t => {
+  let state;
+  let interstitialReads = 0;
+  let visionCalls = 0;
+  let modalCalls = 0;
+  state = await fixture(t, {
+    tryExecuteFastPath: async () => {
+      state.peer.contexts = [dashboard];
+      return { handled: false, reason: 'survey_returned_dashboard' };
+    },
+    harvestControls: async () => { interstitialReads++; return null; },
+    shouldUseVision: () => true,
+    groundPage: async () => { visionCalls++; return null; },
+    detectAndDismissStallModals: async () => { modalCalls++; },
+  });
+  state.peer.evaluateValue = () => '/r/fixture|';
+  const result = await state.loop.runAutonomousLoop(port);
+  assert.equal(result.questionsAnswered, 0);
+  assert.equal(interstitialReads, 0, 'dashboard return should immediately re-enter discovery');
+  assert.equal(visionCalls, 0, 'do not ask vision to answer dashboard navigation');
+  assert.equal(modalCalls, 0, 'do not dismiss dashboard outcome notices as survey stalls');
+  assert.ok(state.statuses.some(s => s.state === 'idle' && s.last_action === 'survey returned to dashboard'));
+  assert.ok(!state.peer.commands.some(c => c.method === 'browsingContext.navigate' || c.method === 'browsingContext.close'));
 });
 
 await test('interstitial recovery never clicks Continue on an unready prescreener shell', async t => {

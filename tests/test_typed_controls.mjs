@@ -704,4 +704,112 @@ test('BiDi harvest preserves option IDs and clicks the visible label of a hidden
   assert.deepEqual(hits, ['LABEL'], 'trusted pointer must land on the visible label, not the hidden input');
 });
 
+test('third-party redirect returning to dashboard is not a recovered questionnaire', async () => {
+  await page.setContent('<main></main>');
+  let attempts = 0;
+  const logs = [];
+  const delays = [];
+  const redirectClient = { ...client, evaluate: async (expression, context) => {
+    if (!expression.includes('visibleControls')) return client.evaluate(expression, context);
+    const isDashboard = ++attempts >= 4;
+    if (isDashboard) await page.setContent('<nav><a href="/surveys">Surveys</a></nav><button>Try This Survey</button>');
+    return { ...await client.evaluate(expression, context), url: isDashboard
+      ? 'https://www.swagbucks.com/surveys?return=private'
+      : 'https://portal.prdgforward.com/r/fixture?callback=private' };
+  } };
+  const result = await runner.tryExecuteFastPath(0, { ...opts, bidi: redirectClient, allowSubmit: true,
+    sleepFn: async ms => delays.push(ms), logFn: line => logs.push(line) });
+  assert.equal(result.handled, false);
+  assert.equal(result.reason, 'survey_returned_dashboard', 'dashboard navigation must not enter question answering');
+  assert.equal(result.harvestAttempts, 4);
+  assert.deepEqual(delays, [250, 500, 1000], 'a terminal dashboard return must not consume another retry');
+  assert.ok(logs.some(line => line.startsWith('[harvest] dashboard_return ')));
+  assert.ok(!logs.some(line => line.startsWith('[harvest] recovered ')));
+  assert.ok(logs.every(line => !line.includes('private')));
+});
+
+test('dashboard return during submit dwell cannot become a survey navigation click', async () => {
+  runner.resetNextGuard();
+  await page.setContent(`${checkboxPage}<button id="next" type="button">Next</button>`);
+  let returned = false;
+  let dashboardClicks = 0;
+  const redirectClient = { ...client, evaluate: async (expression, context) => {
+    const value = await client.evaluate(expression, context);
+    return expression.includes('visibleControls') ? { ...value, url: returned
+      ? 'https://www.swagbucks.com/surveys'
+      : 'https://portal.prdgforward.com/r/fixture' } : value;
+  } };
+  const result = await runner.tryExecuteFastPath(0, { ...opts, bidi: redirectClient, allowSubmit: true,
+    sleepFn: async ms => {
+      if (ms !== 1500 || returned) return;
+      returned = true;
+      await page.setContent('<button id="continue" type="button">Continue</button>');
+      await page.exposeFunction('recordDashboardClick', () => dashboardClicks++);
+      await page.evaluate(() => document.querySelector('button').onclick = () => window.recordDashboardClick());
+    },
+  });
+  assert.equal(result.handled, false);
+  assert.equal(result.reason, 'survey_returned_dashboard');
+  assert.equal(result.questionsAnswered, 1);
+  assert.equal(dashboardClicks, 0);
+});
+
+test('dashboard return after an answer is not reported as a verified survey page', async () => {
+  await page.setContent(choicePage);
+  let snapshots = 0;
+  const redirectClient = { ...client, evaluate: async (expression, context) => {
+    if (!expression.includes('visibleControls')) return client.evaluate(expression, context);
+    const returned = ++snapshots >= 3; // initial, answer verification, post-answer refresh
+    if (returned) await page.setContent('<a href="/surveys">Surveys</a>');
+    return { ...await client.evaluate(expression, context), url: returned
+      ? 'https://www.swagbucks.com/surveys'
+      : 'https://portal.prdgforward.com/r/fixture' };
+  } };
+  const result = await runner.tryExecuteFastPath(0, { ...opts, bidi: redirectClient });
+  assert.equal(result.handled, false);
+  assert.equal(result.reason, 'survey_returned_dashboard');
+  assert.equal(result.questionsAnswered, 1);
+});
+
+test('third-party host retries delayed native fields and can answer them without vision', async () => {
+  await page.setContent('<main></main>');
+  reads = 0;
+  const delays = [];
+  const portalClient = { ...client, evaluate: async (expression, context) => {
+    const value = await client.evaluate(expression, context);
+    return expression.includes('visibleControls')
+      ? { ...value, url: 'https://portal.prdgforward.com/r/fixture?callback=private' } : value;
+  } };
+  const h = await harvestControls(portalClient, { ...opts, logFn: () => {}, sleepFn: async ms => {
+    delays.push(ms);
+    if (delays.length === 2) await page.setContent(choicePage);
+  } });
+  assert.equal(h.harvestReady, true);
+  assert.equal(h.pageState, 'ready');
+  assert.equal(h.harvestAttempts, 3);
+  assert.equal(reads, 3);
+  assert.deepEqual(delays, [250, 500]);
+  assert.equal(h.questionGroups.length, 1);
+  assert.equal(h.diagnostics.iframeCount, 0);
+  const decision = evaluateControls(h.questionGroups[0]);
+  const result = await runner.executeTypedAnswer(portalClient, h.questionGroups[0], decision.answer, opts);
+  assert.equal(result.verified, true, result.reason);
+});
+
+test('persistently empty third-party host exhausts bounded retries without inventing controls', async () => {
+  await page.setContent('<main></main>');
+  const delays = [];
+  const h = await harvestControls({ evaluate: async (expression, context) => ({
+    ...await client.evaluate(expression, context), url: 'https://portal.prdgforward.com/r/fixture',
+  }) }, { ...opts, logFn: () => {}, sleepFn: async ms => delays.push(ms) });
+  assert.equal(h.harvestReady, false);
+  assert.equal(h.pageState, 'unready');
+  assert.equal(h.harvestAttempts, 5);
+  assert.equal(h.totalCount, 0);
+  assert.equal(h.questionGroups.length, 0);
+  assert.equal(h.diagnostics.candidateCount, 0);
+  assert.equal(h.diagnostics.iframeCount, 0);
+  assert.deepEqual(delays, [250, 500, 1000, 2000]);
+});
+
 test('generated harvester compiles', () => {assert.doesNotThrow(()=>new Function(getHarvestScript()));});

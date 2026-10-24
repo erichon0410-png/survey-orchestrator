@@ -321,6 +321,17 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           continue;
         }
 
+        // A redirect broker may return this context to the dashboard during
+        // harvesting. It is not an unanswered survey or evidence of completion.
+        if (fastRes?.reason === 'survey_returned_dashboard') {
+          log('Survey returned to dashboard during harvest; re-checking platform state.');
+          writeStatus({ state: 'idle', current_question_text: '', last_action: 'survey returned to dashboard' });
+          lastPageSignature = '';
+          repeatSignatureCount = 0;
+          visionAttemptsForCurrentPage = 0;
+          continue;
+        }
+
         // Check if pure interstitial page (e.g. intro notice or instructions)
         const interstitialClicked = await handleInterstitialIfAny(port);
         if (interstitialClicked) {

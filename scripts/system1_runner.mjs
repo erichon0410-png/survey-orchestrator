@@ -258,6 +258,9 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
     return prior ? !answerMatchesState(g, prior) : !g.isComplete;
   });
   for (let iteration = 0; iteration < 50; iteration++) {
+    if (harvested.pageState === 'dashboard') {
+      return { handled:false, reason:'survey_returned_dashboard', questionsAnswered };
+    }
     // A formerly answered question can become invalid when another answer changes it.
     const pending = pendingGroups(harvested);
     if (!pending.length) {
@@ -272,7 +275,9 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
         // Dependencies/animations can finish during the submit dwell. Verify
         // every answer again and use the newly harvested navigation target.
         harvested = await harvestControls(client, { context:options.context });
-        if (harvested.harvestReady === false) return { handled:false, reason:'no_question_groups', questionsAnswered };
+        if (harvested.harvestReady === false) return { handled:false,
+          reason:harvested.pageState === 'dashboard' ? 'survey_returned_dashboard' : 'no_question_groups',
+          questionsAnswered };
         if (pendingGroups(harvested).length) continue;
         if (!harvested.nextButton || harvested.nextButton.disabled) {
           return { handled:false, reason:'next_missing_or_disabled', questionsAnswered };
@@ -369,7 +374,8 @@ async function runFastPath(client, options = {}) {
   if (!harvested || !Array.isArray(harvested.controls) || harvested.controls.length === 0 || harvested.harvestReady === false) {
     return {
       handled: false,
-      reason: harvested?.controls?.length ? "no_question_groups" : "no_controls",
+      reason: harvested?.pageState === 'dashboard' ? 'survey_returned_dashboard'
+        : harvested?.controls?.length ? "no_question_groups" : "no_controls",
       harvestAttempts: harvested?.harvestAttempts,
       diagnostics: harvested?.diagnostics,
     };

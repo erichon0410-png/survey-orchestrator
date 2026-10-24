@@ -7,6 +7,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { browserActions } from "./bidi_control.mjs";
 import { collectQuestionGroups } from "./control_metadata.mjs";
+import { isDashboardPage } from "./survey_page_state.mjs";
 
 /**
  * Returns a standalone JavaScript snippet that extracts actionable visible controls
@@ -268,16 +269,20 @@ export async function harvestControls(client, options = {}) {
     const url = typeof raw?.url === 'string' ? raw.url : '';
     // A prescreener shell may already have header links and Continue, but no form.
     const isPrescreener = /\/surveys\/prescreener-v2(?:[/?#]|$)/i.test(url);
-    harvestReady = controls.length > 0 && (!isPrescreener || groups.length > 0);
+    // Redirect brokers can return to a reward dashboard while this same context
+    // is being retried. Dashboard links are not a recovered questionnaire.
+    const isDashboard = isDashboardPage({ url });
+    harvestReady = !isDashboard && controls.length > 0 && (!isPrescreener || groups.length > 0);
     if (!harvestReady || attempt > 1) {
-      const state = harvestReady ? 'recovered' : attempt < maxAttempts ? 'retry' : 'exhausted';
+      const state = isDashboard ? 'dashboard_return'
+        : harvestReady ? 'recovered' : attempt < maxAttempts ? 'retry' : 'exhausted';
       logFn(`[harvest] ${state} ${JSON.stringify({
         attempt, maxAttempts, context: options.context ?? null,
         url: url.replace(/[?#].*$/, ''), controls: controls.length,
         questionGroups: groups.length, diagnostics: raw?.diagnostics ?? null,
       })}`);
     }
-    if (harvestReady || attempt === maxAttempts) break;
+    if (isDashboard || harvestReady || attempt === maxAttempts) break;
     await sleepFn(Math.min(250 * 2 ** (attempt - 1), 2000));
   }
   const controls = Array.isArray(raw) ? raw : (raw?.controls || []);
@@ -297,6 +302,7 @@ export async function harvestControls(client, options = {}) {
     question,
     url,
     isConsentPage: raw?.isConsentPage === true,
+    pageState: isDashboardPage({ url }) ? 'dashboard' : harvestReady ? 'ready' : 'unready',
     controls,
     nextButton,
     radios,

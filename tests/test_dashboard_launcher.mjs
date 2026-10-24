@@ -13,6 +13,15 @@ assert.equal(isDashboardPage({ url: "https://www.surveyjunkie.com/dashboard" }),
 assert.equal(isDashboardPage({ url: "https://www.swagbucks.com/surveys/prescreener-v2" }), false);
 assert.equal(isDashboardPage({ url: "https://entertainmentlab.github.io/surveys/123" }), false);
 assert.equal(isDashboardPage(null), false);
+for (const url of [
+  'https://swagbucks.com/', 'https://www.swagbucks.com/dashboard/',
+  'https://www.swagbucks.com/g/paid-surveys?return=1', 'https://surveyjunkie.com/',
+]) assert.equal(isDashboardPage({ url }), true, url);
+for (const url of [
+  'https://portal.prdgforward.com/r/fixture', 'https://swagbucks.com.attacker.test/surveys',
+  'https://not-surveyjunkie.com/dashboard', 'not a URL', 'about:blank',
+]) assert.equal(isDashboardPage({ url }), false, url);
+assert.equal(isDashboardPage({}), false);
 
 // 1. findDashboardAction start modal priority over close button
 {

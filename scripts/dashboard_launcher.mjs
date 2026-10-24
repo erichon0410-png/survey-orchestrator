@@ -4,24 +4,8 @@ import { stealthClick } from "./stealth_mouse.mjs";
 import { isWrongPortal, enforcePlatformLock, PORT_ALLOWED_HOST, HOST_DASHBOARD_URL } from "./platform_lock.mjs";
 import { getPersistentBidi } from "./system1_runner.mjs";
 
-export function isDashboardPage(target) {
-  if (!target || !target.url) return false;
-  try {
-    const parsed = new URL(target.url);
-    const host = parsed.hostname.toLowerCase();
-    const pathname = parsed.pathname.replace(/\/+$/, "");
-
-    if (host.includes("swagbucks.com")) {
-      return pathname === "" || pathname === "/surveys" || pathname === "/dashboard" || pathname === "/g/paid-surveys";
-    }
-    if (host.includes("surveyjunkie.com")) {
-      return pathname === "" || pathname === "/surveys" || pathname === "/dashboard";
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
+import { isDashboardPage } from "./survey_page_state.mjs";
+export { isDashboardPage };
 
 export function findDashboardAction(controls = []) {
   if (!Array.isArray(controls) || controls.length === 0) return null;
