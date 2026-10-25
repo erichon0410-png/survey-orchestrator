@@ -1,0 +1,42 @@
+import { describe, it } from "node:test";
+import assert from "node:assert";
+import { classifyPageState } from "../scripts/page_state_classifier.mjs";
+
+describe("page_state_classifier", () => {
+  it("classifies active questionnaire by control presence", () => {
+    const harvest = { controls: [{ role: "radio" }, { role: "checkbox" }], diagnostics: { nativeFieldCount: 2 } };
+    const state = classifyPageState(harvest, { url: "https://any-host.com/survey", title: "Survey" });
+    assert.strictEqual(state.category, "active_questionnaire");
+  });
+
+  it("classifies dashboard return by absence of questionnaire + presence of launch cards", () => {
+    const harvest = { controls: [{ role: "link", label: "Start Survey" }], diagnostics: { nativeFieldCount: 0 } };
+    const state = classifyPageState(harvest, { url: "https://any-host.com/surveys", title: "Surveys" });
+    assert.strictEqual(state.category, "dashboard_return");
+  });
+
+  it("classifies screenout by disqualification text without form", () => {
+    const harvest = { controls: [], diagnostics: { nativeFieldCount: 0 } };
+    const state = classifyPageState(harvest, { url: "https://provider.com/r/xyz", title: "", bodyText: "You are not eligible for this survey." });
+    assert.strictEqual(state.category, "screenout_disqualification");
+  });
+
+  it("classifies loading when readyState is incomplete and no controls", () => {
+    const harvest = { controls: [], diagnostics: { nativeFieldCount: 0, readyState: "interactive" } };
+    const state = classifyPageState(harvest, { url: "https://x.com/q", title: "" });
+    assert.strictEqual(state.category, "loading_interstitial");
+  });
+
+  it("returns unknown for unclassifiable pages", () => {
+    const harvest = { controls: [{ role: "button" }], diagnostics: { nativeFieldCount: 0 } };
+    const state = classifyPageState(harvest, { url: "https://x.com/weird", title: "Something" });
+    assert.strictEqual(state.category, "unknown");
+  });
+
+  it("does NOT use hostname for classification", () => {
+    const harvest = { controls: [{ role: "radio" }], diagnostics: { nativeFieldCount: 1 } };
+    const a = classifyPageState(harvest, { url: "https://swagbucks.com/surveys", title: "" });
+    const b = classifyPageState(harvest, { url: "https://totally-different.com/q", title: "" });
+    assert.strictEqual(a.category, b.category);
+  });
+});
