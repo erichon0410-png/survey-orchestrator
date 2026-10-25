@@ -19,6 +19,20 @@ import { stealthClick } from "./stealth_mouse.mjs";
 import { readSwagbucksBalance } from "./read_balance.mjs";
 import { shouldUseVision, groundPage } from "./vision_grounder.mjs";
 
+export async function executeFallbackLadder({ harvestResult, settledCheck, visionAvailable, visionResult }) {
+  const { controls = [], diagnostics = {} } = harvestResult || {};
+  if (controls.length > 0 || diagnostics.nativeFieldCount > 0) {
+    return { rung: "native", controls };
+  }
+  if (diagnostics.readyState !== "complete" || !settledCheck?.settled) {
+    return { rung: "adaptive_reharvest", reason: "page not settled, retry" };
+  }
+  if (visionAvailable && visionResult?.plan?.length > 0) {
+    return { rung: "vision", plan: visionResult.plan };
+  }
+  return { rung: "unhandled", reason: "no native controls, page settled, vision unavailable" };
+}
+
 const WS = "/home/erich/workspace/survey-orchestrator";
 const TARGET_SB = parseInt(process.env.TARGET_SB || "5000", 10);
 const BASELINE_SB = 4230;
