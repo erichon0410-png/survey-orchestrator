@@ -1,3 +1,5 @@
+// DEPRECATED: use classifyPageState() from page_state_classifier.mjs for runtime
+// page-state decisions. Kept for backward compatibility with dashboard launchers.
 // Pure URL classification shared by harvesting and dashboard launching.
 // Keep this independent of the runner/browser modules to avoid import cycles.
 export function isDashboardPage(target) {

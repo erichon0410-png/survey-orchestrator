@@ -11,9 +11,10 @@ process.on("unhandledRejection", (err) => console.error("[unhandledRejection]", 
 process.on("uncaughtException", (err) => console.error("[uncaughtException]", err));
 
 import { tryExecuteFastPath, selectSurveyTarget, withBidiSession } from "./system1_runner.mjs";
-import { autoLaunchDashboardSurvey, isDashboardPage } from "./dashboard_launcher.mjs";
+import { autoLaunchDashboardSurvey } from "./dashboard_launcher.mjs";
 import { detectAndDismissStallModals } from "./auto_fixer.mjs";
 import { harvestControls } from "./harvest_controls.mjs";
+import { classifyPageState } from "./page_state_classifier.mjs";
 import { stealthClick } from "./stealth_mouse.mjs";
 import { readSwagbucksBalance } from "./read_balance.mjs";
 import { shouldUseVision, groundPage } from "./vision_grounder.mjs";
@@ -125,6 +126,14 @@ async function isSurveyOpen(port, onTarget = () => {}) {
   } catch {
     return false;
   }
+}
+
+async function getCurrentPageState(port) {
+  return withBidiSession(port, {}, async (client, context) => {
+    const harvest = await harvestControls(client, { context }).catch(() => ({ controls: [], diagnostics: {} }));
+    const meta = await client.evaluate(`({ url: location.href, title: document.title || "", bodyText: (document.body && document.body.innerText) || "" })`, context).catch(() => ({}));
+    return classifyPageState(harvest, meta);
+  }).catch(() => ({ category: "unknown", confidence: 0, reason: "page state unavailable" }));
 }
 
 async function getPageSignature(port) {
@@ -480,7 +489,32 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
       continue;
     }
 
-    // 3. No active survey open — check dashboard balance!
+    // 3. No active survey open — classify the page behaviorally.
+    const pageState = await getCurrentPageState(port);
+    log(`Page state: ${pageState.category} (${pageState.reason})`);
+    switch (pageState.category) {
+      case "active_questionnaire":
+        log("Questionnaire detected during discovery; retrying survey detection.");
+        continue;
+      case "loading_interstitial":
+        log("Page still loading; retrying discovery.");
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      case "screenout_disqualification":
+        log("Survey screenout/disqualification detected; moving on.");
+        break;
+      case "error_page":
+        log("Survey error page detected; skipping.");
+        break;
+      case "unknown":
+        log("Unknown page state; allowing vision fallback before dashboard discovery.");
+        break;
+      case "dashboard_return":
+      default:
+        break;
+    }
+
+    // 4. Dashboard return — check dashboard balance.
     log("No active survey detected. Checking platform balance...");
     writeStatus({ state: "idle", current_question_text: "", last_action: "checking balance" });
     let balanceInfo = null;

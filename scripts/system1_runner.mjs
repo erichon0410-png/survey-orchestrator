@@ -15,6 +15,7 @@ import { isRewardPortalHost } from "./platform_lock.mjs";
 import { browserActions } from "./bidi_control.mjs";
 import { executeTypedAnswer, resolveTarget } from "./typed_control_runner.mjs";
 import { answerMatchesState } from "./control_answers.mjs";
+import { classifyPageState } from "./page_state_classifier.mjs";
 export { executeTypedAnswer } from "./typed_control_runner.mjs";
 
 // Legacy injected send functions remain supported for existing callers and unit fixtures.
@@ -401,10 +402,12 @@ async function runFastPath(client, options = {}) {
   }
 
   if (!harvested || !Array.isArray(harvested.controls) || harvested.controls.length === 0 || harvested.harvestReady === false) {
+    const state = classifyPageState(harvested || {}, { url: harvested?.url, title: harvested?.title, bodyText: harvested?.bodyText });
     return {
       handled: false,
-      reason: harvested?.pageState === 'dashboard' ? 'survey_returned_dashboard'
+      reason: state.category === 'dashboard_return' ? 'survey_returned_dashboard'
         : harvested?.controls?.length ? "no_question_groups" : "no_controls",
+      pageState: state,
       harvestAttempts: harvested?.harvestAttempts,
       diagnostics: harvested?.diagnostics,
     };

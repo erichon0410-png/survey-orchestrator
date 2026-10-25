@@ -16,7 +16,8 @@ const DISQUALIFICATION_PATTERNS = [
  * @returns {{category: string, confidence: number, reason: string}}
  */
 export function classifyPageState(harvest, meta = {}) {
-  const { controls = [], diagnostics = {} } = harvest;
+  const { controls = [], diagnostics: rawDiagnostics = {} } = harvest || {};
+  const diagnostics = rawDiagnostics || {};
   const nativeFields = diagnostics.nativeFieldCount || 0;
   const readyState = diagnostics.readyState || "complete";
 
