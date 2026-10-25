@@ -14,6 +14,9 @@ import { tryExecuteFastPath, selectSurveyTarget, withBidiSession } from "./syste
 import { autoLaunchDashboardSurvey } from "./dashboard_launcher.mjs";
 import { detectAndDismissStallModals } from "./auto_fixer.mjs";
 import { harvestControls } from "./harvest_controls.mjs";
+import { harvestMultiContext } from "./harvest_controls.mjs";
+import { enumerateContexts } from "./frame_traversal.mjs";
+import { waitForSettlement } from "./adaptive_harvest.mjs";
 import { classifyPageState } from "./page_state_classifier.mjs";
 import { stealthClick } from "./stealth_mouse.mjs";
 import { readSwagbucksBalance } from "./read_balance.mjs";
@@ -31,6 +34,25 @@ export async function executeFallbackLadder({ harvestResult, settledCheck, visio
     return { rung: "vision", plan: visionResult.plan };
   }
   return { rung: "unhandled", reason: "no native controls, page settled, vision unavailable" };
+}
+
+export function getLoopConfig() {
+  return { useAdaptiveTiming: true, maxSettlementWaitMs: 8000, useBehavioralClassifier: true };
+}
+
+async function perceiveActivePage(client, context) {
+  const evaluate = (expression, options) => client.evaluate(expression, options?.contextId ?? options);
+  const settlement = await waitForSettlement({
+    evaluate,
+    contextId: context,
+    maxWaitMs: getLoopConfig().maxSettlementWaitMs,
+  }).catch(() => ({ settled: false, waitedMs: 0 }));
+  const targets = await client.targets().catch(() => []);
+  const contexts = await enumerateContexts({ targets, rootContextId: context });
+  const harvest = await harvestMultiContext({ evaluate, contexts }).catch(() => ({ controls: [], diagnostics: {} }));
+  const meta = await evaluate(`({ url: location.href, title: document.title || "", bodyText: document.body ? document.body.innerText : "", readyState: document.readyState })`, context).catch(() => ({}));
+  harvest.diagnostics = { ...(harvest.diagnostics || {}), readyState: meta.readyState || harvest.diagnostics?.readyState };
+  return { settlement, harvest, meta, state: classifyPageState(harvest, meta) };
 }
 
 const WS = "/home/erich/workspace/survey-orchestrator";
@@ -323,6 +345,23 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
       // 2. Execute fast-path on active questionnaire with post-action verification
       try {
+        const perception = await withBidiSession(port, {}, async (client, context) =>
+          perceiveActivePage(client, context));
+        if (perception.harvest.controls.length === 0) {
+          const ladder = await executeFallbackLadder({
+            harvestResult: perception.harvest,
+            settledCheck: perception.settlement,
+            visionAvailable: Boolean(shouldUseVision),
+          });
+          log(`Perception fallback rung: ${ladder.rung}`, { state: perception.state.category, reason: ladder.reason });
+          if (ladder.rung === "unhandled") {
+            recordFailure(currentSignature, "perception_unhandled", repeatSignatureCount);
+            writeStatus({ last_action: "unhandled page perception" });
+          } else if (ladder.rung === "adaptive_reharvest") {
+            writeStatus({ last_action: "waiting for adaptive page settlement" });
+            continue;
+          }
+        }
         const fastRes = await tryExecuteFastPath(port, {
           target: surveyTarget,
           useNeuralLaya: true,
