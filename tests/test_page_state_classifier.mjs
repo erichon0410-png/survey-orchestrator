@@ -39,4 +39,24 @@ describe("page_state_classifier", () => {
     const b = classifyPageState(harvest, { url: "https://totally-different.com/q", title: "" });
     assert.strictEqual(a.category, b.category);
   });
+
+  it("does not classify a dashboard search textbox as a questionnaire", () => {
+    const state = classifyPageState({ controls: [{ role: "textbox", label: "Search surveys" }], diagnostics: { nativeFieldCount: 1 } }, { title: "Surveys" });
+    assert.notEqual(state.category, "active_questionnaire");
+  });
+
+  it("does not classify a disabled radio as a questionnaire", () => {
+    const state = classifyPageState({ controls: [{ role: "radio", disabled: true, visible: true }], diagnostics: { nativeFieldCount: 1 } });
+    assert.notEqual(state.category, "active_questionnaire");
+  });
+
+  it("prioritizes screenout text over a return link", () => {
+    const state = classifyPageState({ controls: [{ role: "link", label: "Return to surveys" }], diagnostics: {} }, { bodyText: "You are not eligible for this survey. Return to surveys" });
+    assert.equal(state.category, "screenout_disqualification");
+  });
+
+  it("accepts an iframe questionnaire with a parent navigation button", () => {
+    const state = classifyPageState({ controls: [{ role: "radio", label: "Yes", visible: true }, { role: "radio", label: "No", visible: true }, { role: "button", label: "Next" }], diagnostics: { nativeFieldCount: 0 } }, {});
+    assert.equal(state.category, "active_questionnaire");
+  });
 });

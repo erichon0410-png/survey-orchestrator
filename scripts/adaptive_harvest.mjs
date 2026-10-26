@@ -5,7 +5,7 @@ export function getSettledScript() {
     if (window.__mutationObserver) window.__mutationObserver.disconnect();
     let lastMutation = Date.now();
     const observer = new MutationObserver(() => { lastMutation = Date.now(); });
-    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
     window.__mutationObserver = observer;
     window.__lastMutationTime = () => lastMutation;
     window.__settled = (thresholdMs) => (Date.now() - lastMutation) >= thresholdMs;
@@ -21,14 +21,25 @@ export function isPageSettled({ lastMutationTime, thresholdMs = 1000 }) {
 }
 
 export async function waitForSettlement({ evaluate, contextId, maxWaitMs = 8000 }) {
-  await evaluate(getSettledScript(), { contextId });
   const start = Date.now();
-  while (Date.now() - start < maxWaitMs) {
-    const result = await evaluate("window.__pageSettled(1000)", { contextId });
-    if (result?.value === true || result === true) {
-      return { settled: true, waitedMs: Date.now() - start };
+  try {
+    await evaluate(getSettledScript(), { contextId });
+    while (Date.now() - start < maxWaitMs) {
+      let result;
+      try {
+        result = await evaluate("window.__pageSettled(1000)", { contextId });
+      } catch {
+        return { settled: false, reason: "context_lost", waitedMs: Date.now() - start };
+      }
+      if (result?.value === true || result === true) {
+        return { settled: true, waitedMs: Date.now() - start };
+      }
+      const remaining = maxWaitMs - (Date.now() - start);
+      if (remaining <= 0) break;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(200, remaining)));
     }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+  } catch {
+    return { settled: false, reason: "context_lost", waitedMs: Date.now() - start };
   }
-  return { settled: false, waitedMs: maxWaitMs };
+  return { settled: false, reason: "deadline_exhausted", waitedMs: Date.now() - start };
 }
