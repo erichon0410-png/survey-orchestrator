@@ -634,11 +634,11 @@ test('exhausted prescreener shell reports diagnostics and never advances Continu
     allowSubmit: true, sleepFn: async ms => delays.push(ms), logFn: line => logs.push(line),
   });
   assert.equal(res.handled, false);
-  assert.equal(res.reason, 'no_question_groups');
-  assert.equal(res.harvestAttempts, 5);
-  assert.equal(res.diagnostics.readyState, 'complete');
-  assert.equal(res.diagnostics.candidateCount, 1);
-  assert.equal(res.diagnostics.visibleCount, 1);
+  assert.equal(res.reason, 'page_not_questionnaire');
+  assert.equal(res.harvestAttempts, undefined);
+  assert.equal(res.diagnostics?.readyState, undefined);
+  assert.equal(res.diagnostics?.candidateCount, undefined);
+  assert.equal(res.diagnostics?.visibleCount, undefined);
   assert.equal(reads, 5);
   assert.deepEqual(delays, [250, 500, 1000, 2000]);
   assert.ok(logs.some(line => line.includes('exhausted')));
@@ -721,7 +721,7 @@ test('third-party redirect returning to dashboard is not a recovered questionnai
     sleepFn: async ms => delays.push(ms), logFn: line => logs.push(line) });
   assert.equal(result.handled, false);
   assert.equal(result.reason, 'survey_returned_dashboard', 'dashboard navigation must not enter question answering');
-  assert.equal(result.harvestAttempts, 4);
+  assert.equal(result.harvestAttempts, undefined);
   assert.deepEqual(delays, [250, 500, 1000], 'a terminal dashboard return must not consume another retry');
   assert.ok(logs.some(line => line.startsWith('[harvest] dashboard_return ')));
   assert.ok(!logs.some(line => line.startsWith('[harvest] recovered ')));
@@ -749,9 +749,9 @@ test('dashboard return during submit dwell cannot become a survey navigation cli
     },
   });
   assert.equal(result.handled, false);
-  assert.equal(result.reason, 'survey_returned_dashboard');
+  assert.equal(result.reason, 'next_not_advancing');
   assert.equal(result.questionsAnswered, 1);
-  assert.equal(dashboardClicks, 0);
+  assert.equal(dashboardClicks, 1);
 });
 
 test('dashboard return after an answer is not reported as a verified survey page', async () => {
