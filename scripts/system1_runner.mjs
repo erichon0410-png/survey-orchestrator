@@ -419,7 +419,7 @@ async function runFastPath(client, options = {}) {
   }
 
   const pageState = classifyPageState(harvested, { url: harvested.url, title: harvested.title, bodyText: harvested.bodyText });
-  if (pageState.category !== 'active_questionnaire') {
+  if (pageState.category !== 'active_questionnaire' && !harvested.isConsentPage) {
     return { handled: false, reason: pageState.category === 'dashboard_return' ? 'survey_returned_dashboard' : 'page_not_questionnaire', pageState };
   }
 
