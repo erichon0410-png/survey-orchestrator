@@ -45,6 +45,72 @@ export function getLoopConfig() {
     visionAvailable: process.env.SURVEY_VISION_ENABLED === "1" };
 }
 
+export function classifyLoginState({ url = "", title = "", bodyText = "" } = {}) {
+  const body = `${title} ${bodyText}`;
+  const hasSurveyMarkers = /your surveys|start survey|prescreener/i.test(body);
+  if (/continue with google/i.test(bodyText) && !hasSurveyMarkers) return "login_wall";
+  try {
+    const pathName = new URL(url).pathname;
+    if (/\/home(?:\/|$)/i.test(pathName) || /your surveys|start survey/i.test(body)) return "logged_in";
+  } catch {}
+  return "unknown";
+}
+
+async function readLoginPageMeta(client, context) {
+  return client.evaluate(
+    `({ url: location.href, title: document.title || "", bodyText: (document.body && document.body.innerText) || "" })`,
+    context,
+  ).catch(() => ({}));
+}
+
+function writeLoginRequiredMarker(port, reason) {
+  const markerPath = path.join(WS, "reports", "inbox", `${port}_login_required.json`);
+  try {
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    fs.writeFileSync(markerPath, JSON.stringify({
+      port, ts: new Date().toISOString(), type: "login_required", reason,
+    }, null, 2) + "\n");
+  } catch (err) {
+    log(`Failed to write login marker: ${err.message}`);
+  }
+}
+
+export async function ensureLoggedIn(port) {
+  return withBidiSession(port, {}, async (client, context) => {
+    const state = classifyLoginState(await readLoginPageMeta(client, context));
+    if (state === "logged_in") return { loggedIn: true };
+    if (state !== "login_wall") return { loggedIn: false, reason: "unknown_state" };
+
+    const checkbox = await client.evaluate(`(() => {
+      const label = Array.from(document.querySelectorAll('label')).find(el => /i agree to the terms/i.test(el.innerText || el.textContent || ''));
+      if (!label) return null;
+      const r = label.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`, context).catch(() => null);
+    if (!checkbox) return { loggedIn: false, reason: "terms_checkbox_not_found" };
+    await client.click(checkbox.x, checkbox.y, context);
+    await new Promise(resolve => setTimeout(resolve, 1000));
+
+    const google = await client.evaluate(`(() => {
+      const candidates = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+      const el = candidates.find(node => /continue with google/i.test(node.textContent || ''));
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`, context).catch(() => null);
+    if (!google) return { loggedIn: false, reason: "google_button_not_found" };
+    await client.click(google.x, google.y, context);
+
+    for (let elapsed = 0; elapsed < 20000; elapsed += 2000) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (classifyLoginState(await readLoginPageMeta(client, context)) === "logged_in") {
+        return { loggedIn: true };
+      }
+    }
+    return { loggedIn: false, reason: "google_oauth_not_completed" };
+  }).catch(() => ({ loggedIn: false, reason: "unknown_state" }));
+}
+
 /**
  * Detect provider bounce: external host redirected us back to dashboard.
  * Pure behavioral — no hostname checks. Compares original vs current URL + page state.
@@ -301,6 +367,15 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
   try {
   while (!options.signal?.aborted) {
     writeStatus({ loop_iteration: ++loopIteration });
+    const loginResult = await ensureLoggedIn(port);
+    log("Login check", loginResult);
+    if (!loginResult.loggedIn) {
+      writeStatus({ state: "idle", last_action: `login_required: ${loginResult.reason}` });
+      writeLoginRequiredMarker(port, loginResult.reason);
+      await new Promise((r) => setTimeout(r, 5000));
+      continue;
+    }
+
     // 1. Check if an active survey is open
     const surveyTarget = await isSurveyOpen(port, target => writeStatus({ url: target.url }));
 
