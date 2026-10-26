@@ -39,4 +39,27 @@ describe("fallback_ladder", () => {
     });
     assert.strictEqual(result.rung, "unhandled");
   });
+
+  it("does not invoke fast-path work after unhandled", async () => {
+    let fastPathCalls = 0;
+    const result = await executeFallbackLadder({
+      harvestResult: { controls: [], diagnostics: { readyState: "complete" } },
+      settledCheck: { settled: true }, visionAvailable: false,
+      executeFastPath: async () => { fastPathCalls++; },
+    });
+    assert.equal(result.rung, "unhandled");
+    assert.equal(fastPathCalls, 0);
+  });
+
+  it("calls the live grounder for the vision rung", async () => {
+    let calls = 0;
+    const result = await executeFallbackLadder({
+      harvestResult: { controls: [], diagnostics: { readyState: "complete" } },
+      settledCheck: { settled: true }, visionAvailable: true,
+      visionGrounder: async () => { calls++; return { action: "click", coordinate: [0.2, 0.3] }; },
+    });
+    assert.equal(result.rung, "vision");
+    assert.equal(calls, 1);
+    assert.deepEqual(result.grounding.coordinate, [0.2, 0.3]);
+  });
 });

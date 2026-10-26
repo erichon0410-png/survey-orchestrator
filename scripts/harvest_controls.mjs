@@ -220,7 +220,7 @@ export async function harvestMultiContext({ evaluate, contexts }) {
   const merged = { controls: [], questionGroups: [], consentCheckboxes: [],
     question: '', url: '', isConsentPage: false,
     diagnostics: { readyState: 'complete', candidateCount: 0, nativeFieldCount: 0,
-      iframeCount: 0, contextCount: contexts.length, failedContexts: 0 } };
+      iframeCount: 0, contextCount: contexts.length, failedContexts: [] } };
   const script = getHarvestScript();
   const tag = (unit, contextId) => {
     const tagged = { ...unit, sourceContextId: contextId };
@@ -249,10 +249,10 @@ export async function harvestMultiContext({ evaluate, contexts }) {
       if (state === 'loading' || (state === 'interactive' && merged.diagnostics.readyState !== 'loading')) {
         merged.diagnostics.readyState = state;
       }
-    } catch {
-      // Frames can close or navigate between getTree and evaluate. Keep other
-      // contexts usable, without logging page data or transient frame errors.
-      merged.diagnostics.failedContexts++;
+    } catch (error) {
+      const message = String(error?.message || error);
+      const reason = /closed|detached|no such frame|context/i.test(message) ? 'context_closed' : `script_error: ${message}`;
+      merged.diagnostics.failedContexts.push({ contextId, reason });
     }
   }
   return merged;

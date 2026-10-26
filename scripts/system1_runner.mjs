@@ -36,7 +36,12 @@ async function harvestRunnerControls(client, options = {}) {
   if (typeof client === 'function' || typeof client.targets !== 'function') {
     return harvestControls(client, options);
   }
-  const rootContextId = resolveTarget(null, options).contextId;
+  let rootContextId = options.rootContextId;
+  if (!rootContextId) {
+    const targets = await client.targets();
+    const root = targets.find(t => t.type === 'tab' || t.type === 'page' || t.parent == null);
+    rootContextId = root?.contextId || root?.context || resolveTarget(null, options).contextId;
+  }
   return harvestControls({ evaluate: async () => {
     const contexts = await enumerateContexts({ targets: await client.targets(), rootContextId });
     return harvestMultiContext({ contexts,
@@ -304,7 +309,7 @@ async function runTypedGroups(client, harvested, options, persona, enableNeuralL
         // Dependencies/animations can finish during the submit dwell. Verify
         // every answer again and use the newly harvested navigation target.
         harvested = await harvestRunnerControls(client, { context:options.context });
-        if (harvested.harvestReady === false) return { handled:false,
+        if (harvested.controls.length === 0) return { handled:false,
           reason:harvested.pageState === 'dashboard' ? 'survey_returned_dashboard' : 'no_question_groups',
           questionsAnswered };
         if (pendingGroups(harvested).length) continue;
@@ -401,7 +406,7 @@ async function runFastPath(client, options = {}) {
     };
   }
 
-  if (!harvested || !Array.isArray(harvested.controls) || harvested.controls.length === 0 || harvested.harvestReady === false) {
+  if (!harvested || !Array.isArray(harvested.controls) || harvested.controls.length === 0) {
     const state = classifyPageState(harvested || {}, { url: harvested?.url, title: harvested?.title, bodyText: harvested?.bodyText });
     return {
       handled: false,
@@ -411,6 +416,11 @@ async function runFastPath(client, options = {}) {
       harvestAttempts: harvested?.harvestAttempts,
       diagnostics: harvested?.diagnostics,
     };
+  }
+
+  const pageState = classifyPageState(harvested, { url: harvested.url, title: harvested.title, bodyText: harvested.bodyText });
+  if (pageState.category !== 'active_questionnaire') {
+    return { handled: false, reason: pageState.category === 'dashboard_return' ? 'survey_returned_dashboard' : 'page_not_questionnaire', pageState };
   }
 
   // If local heuristic cannot handle it and neural Laya is enabled (Tier 2: Unsloth Studio Laya ~100ms)

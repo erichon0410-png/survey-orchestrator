@@ -24,7 +24,7 @@ describe('harvestMultiContext', () => {
     assert.equal(result.diagnostics.iframeCount, 1);
     assert.equal(result.diagnostics.visibleCount, 2);
     assert.equal(result.diagnostics.contextCount, 2);
-    assert.equal(result.diagnostics.failedContexts, 0);
+    assert.deepEqual(result.diagnostics.failedContexts, []);
   });
 
   it('returns empty controls when all contexts yield nothing and skips closed contexts', async () => {
@@ -35,7 +35,7 @@ describe('harvestMultiContext', () => {
     } });
     assert.deepEqual(result.controls, []);
     assert.equal(result.diagnostics.contextCount, 2);
-    assert.equal(result.diagnostics.failedContexts, 1);
+    assert.deepEqual(result.diagnostics.failedContexts, [{ contextId: 'closed', reason: 'context_closed' }]);
     assert.equal(result.diagnostics.readyState, 'interactive');
     assert.deepEqual((await harvestMultiContext({ contexts: [], evaluate: () => assert.fail('no contexts') })).controls, []);
   });

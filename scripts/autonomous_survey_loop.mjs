@@ -22,7 +22,7 @@ import { stealthClick } from "./stealth_mouse.mjs";
 import { readSwagbucksBalance } from "./read_balance.mjs";
 import { shouldUseVision, groundPage } from "./vision_grounder.mjs";
 
-export async function executeFallbackLadder({ harvestResult, settledCheck, visionAvailable, visionResult }) {
+export async function executeFallbackLadder({ harvestResult, settledCheck, visionAvailable, visionResult, visionGrounder }) {
   const { controls = [], diagnostics = {} } = harvestResult || {};
   if (controls.length > 0 || diagnostics.nativeFieldCount > 0) {
     return { rung: "native", controls };
@@ -30,14 +30,19 @@ export async function executeFallbackLadder({ harvestResult, settledCheck, visio
   if (diagnostics.readyState !== "complete" || !settledCheck?.settled) {
     return { rung: "adaptive_reharvest", reason: "page not settled, retry" };
   }
-  if (visionAvailable && visionResult?.plan?.length > 0) {
-    return { rung: "vision", plan: visionResult.plan };
+  if (visionAvailable) {
+    const grounding = visionResult || (typeof visionGrounder === "function" ? await visionGrounder() : null);
+    if (grounding?.action === "click" && Array.isArray(grounding.coordinate)) {
+      return { rung: "vision", grounding, plan: [{ action: "click", coordinate: grounding.coordinate }] };
+    }
+    if (grounding?.plan?.length > 0) return { rung: "vision", grounding, plan: grounding.plan };
   }
   return { rung: "unhandled", reason: "no native controls, page settled, vision unavailable" };
 }
 
 export function getLoopConfig() {
-  return { useAdaptiveTiming: true, maxSettlementWaitMs: 8000, useBehavioralClassifier: true };
+  return { useAdaptiveTiming: true, maxSettlementWaitMs: 8000, useBehavioralClassifier: true,
+    visionAvailable: process.env.SURVEY_VISION_ENABLED === "1" };
 }
 
 async function perceiveActivePage(client, context) {
@@ -46,7 +51,7 @@ async function perceiveActivePage(client, context) {
     evaluate,
     contextId: context,
     maxWaitMs: getLoopConfig().maxSettlementWaitMs,
-  }).catch(() => ({ settled: false, waitedMs: 0 }));
+  }).catch(() => ({ settled: false, reason: "context_lost", waitedMs: 0 }));
   const targets = await client.targets().catch(() => []);
   const contexts = await enumerateContexts({ targets, rootContextId: context });
   const harvest = await harvestMultiContext({ evaluate, contexts }).catch(() => ({ controls: [], diagnostics: {} }));
@@ -149,15 +154,10 @@ async function isSurveyOpen(port, onTarget = () => {}) {
         return false;
       }
 
-      if (!u.includes("prescreener") &&
-          (u.includes("swagbucks.com/surveys") || u.includes("swagbucks.com/dashboard") ||
-           u.includes("surveyjunkie.com/surveys") || u.includes("surveyjunkie.com/dashboard"))) {
-        return false;
-      }
-      const isSurvey = u.includes("survey") || u.includes("screener") || u.includes("decipher") ||
-                       u.includes("qualtrics") || u.includes("samplicio") || u.includes("compassrose") ||
-                       (!u.includes("swagbucks.com") && !u.includes("surveyjunkie.com") && /^https?:\/\//i.test(u));
-      return isSurvey ? surveyTarget : false;
+      const harvest = await harvestControls(client, { context: surveyTarget.context }).catch(() => ({ controls: [], diagnostics: {} }));
+      const meta = await client.evaluate(`({ url: location.href, title: document.title || "", bodyText: document.body ? document.body.innerText : "", readyState: document.readyState })`, surveyTarget.context).catch(() => ({}));
+      const state = classifyPageState(harvest, meta);
+      return state.category === "active_questionnaire" ? surveyTarget : false;
     });
   } catch {
     return false;
@@ -351,14 +351,37 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           const ladder = await executeFallbackLadder({
             harvestResult: perception.harvest,
             settledCheck: perception.settlement,
-            visionAvailable: Boolean(shouldUseVision),
+            visionAvailable: getLoopConfig().visionAvailable && shouldUseVision({
+              noPlan: true, repeated: repeatSignatureCount > 0,
+              visionAttemptsForSignature: visionAttemptsForCurrentPage,
+            }),
+            visionGrounder: async () => groundPage(client, context, { harvested: perception.harvest }),
           });
           log(`Perception fallback rung: ${ladder.rung}`, { state: perception.state.category, reason: ladder.reason });
           if (ladder.rung === "unhandled") {
             recordFailure(currentSignature, "perception_unhandled", repeatSignatureCount);
             writeStatus({ last_action: "unhandled page perception" });
+            continue;
           } else if (ladder.rung === "adaptive_reharvest") {
             writeStatus({ last_action: "waiting for adaptive page settlement" });
+            if (perception.settlement.reason === "context_lost" || perception.settlement.reason === "deadline_exhausted") {
+              const retry = await perceiveActivePage(client, context);
+              if (retry.settlement.reason === "context_lost" || retry.settlement.reason === "deadline_exhausted") {
+                recordFailure(currentSignature, "settlement_exhausted", repeatSignatureCount);
+                continue;
+              }
+            }
+            continue;
+          } else if (ladder.rung === "vision") {
+            const grounding = ladder.grounding;
+            const viewport = await client.evaluate("({ width: innerWidth, height: innerHeight })", context).catch(() => null);
+            if (grounding?.coordinate && viewport?.width && viewport?.height) {
+              const [nx, ny] = grounding.coordinate;
+              await client.evaluate(`(() => { const el = document.elementFromPoint(${Math.round(nx * viewport.width)}, ${Math.round(ny * viewport.height)}); if (el && typeof el.click === 'function') { el.click(); return true; } return false; })()`, context);
+              visionAttemptsForCurrentPage++;
+              continue;
+            }
+            recordFailure(currentSignature, "vision_coordinate_failed", visionAttemptsForCurrentPage);
             continue;
           }
         }
