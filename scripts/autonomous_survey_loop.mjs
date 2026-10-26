@@ -45,6 +45,35 @@ export function getLoopConfig() {
     visionAvailable: process.env.SURVEY_VISION_ENABLED === "1" };
 }
 
+/**
+ * Detect provider bounce: external host redirected us back to dashboard.
+ * Pure behavioral — no hostname checks. Compares original vs current URL + page state.
+ *
+ * @param {object} opts
+ * @returns {{isBounce: boolean, reason?: string}}
+ */
+export function detectProviderBounce({ originalUrl, currentUrl, harvest, state }) {
+  let origHost, currHost;
+  try {
+    origHost = new URL(originalUrl).hostname.toLowerCase();
+    currHost = new URL(currentUrl).hostname.toLowerCase();
+  } catch {
+    return { isBounce: false };
+  }
+
+  if (origHost === currHost) return { isBounce: false };
+
+  if (state?.category === "dashboard_return") {
+    return { isBounce: true, reason: "external_host_redirected_to_dashboard" };
+  }
+
+  if (state?.category === "screenout_disqualification") {
+    return { isBounce: true, reason: "provider_screenout" };
+  }
+
+  return { isBounce: false };
+}
+
 async function perceiveActivePage(client, context) {
   const evaluate = (expression, options) => client.evaluate(expression, options?.contextId ?? options);
   const settlement = await waitForSettlement({
@@ -276,6 +305,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
     const surveyTarget = await isSurveyOpen(port, target => writeStatus({ url: target.url }));
 
     if (surveyTarget) {
+      const originalUrl = surveyTarget.url;
       const rawSig = await getPageSignature(port);
       const currentSignature = (rawSig && rawSig.trim()) ? rawSig.trim() : `[empty_page:${surveyTarget.url}]`;
       const consentPage = /\/consent(?:\/|[?#]|$)/i.test(surveyTarget.url) || /\b(informed consent|agree to participate)\b/i.test(rawSig);
@@ -393,6 +423,28 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         });
 
         if (fastRes && fastRes.handled) {
+          const postAction = await withBidiSession(port, {}, async (client, context) => {
+            const fresh = await perceiveActivePage(client, context);
+            return {
+              currentUrl: fresh.meta?.url || "",
+              harvest: fresh.harvest,
+              state: fresh.state,
+            };
+          }).catch(() => null);
+          const bounce = postAction && detectProviderBounce({
+            originalUrl,
+            currentUrl: postAction.currentUrl,
+            harvest: postAction.harvest,
+            state: postAction.state,
+          });
+          if (bounce?.isBounce) {
+            log(`Provider bounce detected: ${bounce.reason}`, { originalUrl, currentUrl: postAction.currentUrl });
+            writeStatus({ state: "idle", current_question_text: "", last_action: `provider bounce: ${bounce.reason}` });
+            lastPageSignature = "";
+            repeatSignatureCount = 0;
+            visionAttemptsForCurrentPage = 0;
+            continue;
+          }
           const isConsent = fastRes.action === "consent_page_submitted";
           questionsAnswered += isConsent || fastRes.decision?.type === "interstitial" ? 0 : (fastRes.questionsAnswered ?? 1);
           writeStatus({
