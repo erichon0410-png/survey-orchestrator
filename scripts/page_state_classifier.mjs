@@ -16,7 +16,7 @@ const DISQUALIFICATION_PATTERNS = [
  * @returns {{category: string, confidence: number, reason: string}}
  */
 export function classifyPageState(harvest, meta = {}) {
-  const { controls = [], diagnostics: rawDiagnostics = {} } = harvest || {};
+  const { controls = [], questionGroups = [], diagnostics: rawDiagnostics = {} } = harvest || {};
   const diagnostics = rawDiagnostics || {};
   const nativeFields = diagnostics.nativeFieldCount || 0;
   const readyState = diagnostics.readyState || "complete";
@@ -36,7 +36,9 @@ export function classifyPageState(harvest, meta = {}) {
     const key = c.group || c.name || c.questionGroupId || c.formId || c.sourceContextId || "default";
     grouped.set(key, (grouped.get(key) || 0) + 1);
   }
-  const hasQuestionStructure = answerable.length >= 2 && [...grouped.values()].some(count => count >= 2) || questionLabels.length > 0;
+  const harvestedQuestionGroup = questionGroups.some(group => group?.isVisible !== false &&
+    (group.semanticType || (Array.isArray(group.options) && group.options.filter(option => !option.disabled).length >= 2)));
+  const hasQuestionStructure = harvestedQuestionGroup || answerable.length >= 2 && [...grouped.values()].some(count => count >= 2) || questionLabels.length > 0;
   if (hasQuestionStructure) {
     return { category: "active_questionnaire", confidence: 0.95, reason: `nativeFields=${nativeFields}, answerableControls=${answerable.length}` };
   }
