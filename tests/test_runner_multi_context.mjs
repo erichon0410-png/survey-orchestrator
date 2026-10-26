@@ -39,13 +39,15 @@ describe('runner multi-context wiring', () => {
       bidi.bidi = async (method, params) => {
         commands.push({ method, params });
         if (method === 'browsingContext.getTree') return { result: { contexts: [
-          { context: 'unrelated', url: other.url(), children: [] },
+          // The runner enumerates from the selected tab's top-level root.
+          // Keep the unrelated tab visible to verify it is never harvested.
           { context: 'root', url: page.url(), children: [
             { context: 'frame-1', url: frames['frame-1'].url(), children: [] },
             { context: 'frame-2', url: frames['frame-2'].url(), children: [
               { context: 'nested', url: frames.nested.url(), children: [] },
             ] },
           ] },
+          { context: 'unrelated', url: other.url(), children: [] },
         ] } };
         const id = params.target?.context ?? params.context;
         assert.equal(typeof id, 'string', 'native BiDi target context must be a string');
