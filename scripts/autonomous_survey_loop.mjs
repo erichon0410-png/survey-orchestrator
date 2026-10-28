@@ -77,6 +77,12 @@ function writeLoginRequiredMarker(port, reason) {
 
 export async function ensureLoggedIn(port) {
   return withBidiSession(port, {}, async (client, context) => {
+    const currentUrl = await client.evaluate("window.location.href", context).catch(() => "");
+    if (!currentUrl.includes("swagbucks.com")) {
+      await client.navigate("https://www.swagbucks.com/", context);
+      await new Promise(resolve => setTimeout(resolve, 5000));
+    }
+
     const state = classifyLoginState(await readLoginPageMeta(client, context));
     if (state === "logged_in") return { loggedIn: true };
     if (state !== "login_wall") return { loggedIn: false, reason: "unknown_state" };
