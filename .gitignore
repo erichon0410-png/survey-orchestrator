@@ -62,3 +62,4 @@ config/survey_config.yaml.local
 /reports/processed/*
 !/reports/processed/.gitkeep
 .worktrees/
+.superpowers/
