@@ -270,7 +270,13 @@ async function isSurveyOpen(port, onTarget = () => {}) {
       const u = surveyTarget.url.toLowerCase();
 
       // Auto-close known non-survey redirect / affiliate offer pages
-      if (NON_SURVEY_DOMAINS.some((d) => u.includes(d))) {
+      const isAdHost = () => {
+        try {
+          const h = new URL(surveyTarget.url).hostname.toLowerCase();
+          return NON_SURVEY_DOMAINS.some((d) => h === d || h.endsWith("." + d));
+        } catch { return false; }
+      };
+      if (isAdHost()) {
         log(`Detected non-survey offer/ad redirect: ${surveyTarget.url}. Auto-closing tab.`);
         if (surveyTarget.context) {
           if (surveyTarget.type === "iframe") {
