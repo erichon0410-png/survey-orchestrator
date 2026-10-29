@@ -49,13 +49,13 @@ export function getLoopConfig() {
 
 export function classifyLoginState({ url = "", title = "", bodyText = "" } = {}) {
   const body = `${title} ${bodyText}`;
-  const hasSurveyMarkers = /your surveys|start survey|prescreener/i.test(body);
+  const hasSurveyMarkers = /your surveys|start survey|prescreener/i.test(`${url} ${body}`);
   const hasGoogle = /continue with google/i.test(bodyText);
   console.error(`[classify] hasGoogle=${hasGoogle} hasSurveyMarkers=${hasSurveyMarkers} bodyLen=${body.length} snippet="${bodyText.slice(0,200)}"`);
   if (hasGoogle && !hasSurveyMarkers) return "login_wall";
   try {
     const pathName = new URL(url).pathname;
-    if (/\/home(?:\/|$)/i.test(pathName) || /your surveys|start survey/i.test(body)) return "logged_in";
+    if (/\/home(?:\/|$)/i.test(pathName) || /\/surveys(?:\/|$)/i.test(pathName) || hasSurveyMarkers) return "logged_in";
   } catch {}
   return "unknown";
 }
@@ -85,6 +85,8 @@ export async function ensureLoggedIn(port) {
     if (!currentUrl || currentUrl === "about:blank") {
       await client.navigate("https://www.swagbucks.com/", context);
       await new Promise(resolve => setTimeout(resolve, 5000));
+    } else if (!isPortalDomain(currentUrl)) {
+      return { loggedIn: true };
     }
 
     const meta = await readLoginPageMeta(client, context);
