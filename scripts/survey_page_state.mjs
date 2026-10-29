@@ -10,7 +10,7 @@ export function isDashboardPage(target) {
     const pathname = parsed.pathname.replace(/\/+$/, "");
     const belongsTo = domain => host === domain || host.endsWith('.' + domain);
     if (belongsTo('swagbucks.com')) {
-      return pathname === "" || pathname === "/surveys" || pathname === "/dashboard" || pathname === "/g/paid-surveys";
+      return pathname === "" || pathname === "/home" || pathname === "/surveys" || pathname === "/dashboard" || pathname === "/g/paid-surveys";
     }
     if (belongsTo('surveyjunkie.com')) {
       return pathname === "" || pathname === "/surveys" || pathname === "/dashboard";

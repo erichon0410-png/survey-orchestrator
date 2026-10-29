@@ -7,6 +7,7 @@ console.log("Testing dashboard launcher module...");
 
 // 1. isDashboardPage tests
 assert.equal(isDashboardPage({ url: "https://www.swagbucks.com/surveys" }), true);
+assert.equal(isDashboardPage({ url: "https://www.swagbucks.com/home" }), true);
 assert.equal(isDashboardPage({ url: "https://www.swagbucks.com/surveys?p=1" }), true);
 assert.equal(isDashboardPage({ url: "https://www.surveyjunkie.com/surveys" }), true);
 assert.equal(isDashboardPage({ url: "https://www.surveyjunkie.com/dashboard" }), true);
