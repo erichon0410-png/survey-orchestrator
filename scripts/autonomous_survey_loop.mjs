@@ -21,6 +21,8 @@ import { classifyPageState } from "./page_state_classifier.mjs";
 import { stealthClick } from "./stealth_mouse.mjs";
 import { readSwagbucksBalance } from "./read_balance.mjs";
 import { shouldUseVision, groundPage } from "./vision_grounder.mjs";
+import { PortalManager } from "./portal_manager.mjs";
+import { SurveyOrchestratorFSM, STATES, EVENTS } from "./orchestrator_fsm.mjs";
 
 export async function executeFallbackLadder({ harvestResult, settledCheck, visionAvailable, visionResult, visionGrounder }) {
   const { controls = [], diagnostics = {} } = harvestResult || {};
@@ -374,6 +376,10 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
   let dobFieldIndex = 0; // tracks which DOB field we're filling (0=Month, 1=Day, 2=Year)
   let loopIteration = 0;
   let balanceSb = null;
+  const portalManager = new PortalManager();
+  const fsm = new SurveyOrchestratorFSM({ targetSb: TARGET_SB });
+  fsm.transition(EVENTS.PREFLIGHT_OK);
+
   const writeStatus = createLayaStatus(port);
   writeStatus();
   // Keep the watchdog fresh even while a browser/model action is awaiting a reply.
