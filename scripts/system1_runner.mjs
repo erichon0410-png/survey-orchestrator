@@ -239,7 +239,8 @@ export async function getPersistentBidi(port, options = {}) {
 
 /** Borrow the driver's BiDi client, or attach to an existing session on this port. */
 export async function withBidiSession(port, options = {}, fn) {
-  const bidi = options.bidi || await getPersistentBidi(port, options);
+  const isTemporary = !options.bidi && (!!options.clientFactory || options.persistent === false || options.temporary === true);
+  const bidi = options.bidi || (isTemporary ? await connectBidi(port, options) : await getPersistentBidi(port, options));
   try {
     const flatten = (contexts, parent = null) => contexts.flatMap(target => [
       { ...target, id: target.context, type: parent == null ? "page" : "iframe", parent },
@@ -252,8 +253,11 @@ export async function withBidiSession(port, options = {}, fn) {
     }
     if (!target || target.context == null) throw new Error(`No active page target found on port ${port}`);
     const isIframe = target.type === "iframe" || target.parent != null;
-    return fn(bidi, target.context, { target, isIframe });
+    return await fn(bidi, target.context, { target, isIframe });
   } finally {
+    if (isTemporary) {
+      await bidi.close().catch(() => {});
+    }
     // Never close the persistent client — it stays open for the loop's lifetime
   }
 }

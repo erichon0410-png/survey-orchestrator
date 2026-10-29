@@ -92,7 +92,7 @@ import { withBidiClient, closeBidiTab, isPageContext, createBidiSend } from "./c
 export async function autoLaunchDashboardSurvey(port, options = {}) {
   const host = options.host || "127.0.0.1";
   try {
-    const bidi = await getPersistentBidi(port, options);
+    const bidi = options.bidi || (await getPersistentBidi(port, options));
       const lock = await enforcePlatformLock(port, { ...options, host, bidi });
       // If platform lock recovered (was on wrong/blank page), fall through to navigate to dashboard
 

@@ -3,7 +3,8 @@ import { withBidiSession } from "./system1_runner.mjs";
 export async function readSwagbucksBalance(port = 3014) {
   return await withBidiSession(port, { match: "swagbucks" }, async (bidi, context) => {
     const expression = String.raw`(() => {
-        if (!/(^|\.)swagbucks\.com$/i.test(location.hostname) || document.readyState === "loading") return null;
+        const host = typeof location !== "undefined" ? location.hostname : "";
+        if ((host && !/(^|\.)swagbucks\.com$/i.test(host)) || (typeof document !== "undefined" && document.readyState === "loading")) return null;
         const selList = [
           ".toggler_balanceNumber__2bB8k",
           ".toggler_balanceNumber__Wb1N_",

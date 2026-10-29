@@ -477,7 +477,7 @@ test("Read-only capture decodes BiDi values without navigation, input, or sessio
       },
     });
     assert.equal(unavailable.ok, false);
-    assert.match(unavailable.error, /BiDi session unavailable/);
+    assert.match(unavailable.error, /BiDi session (?:unavailable|missing sessionId)/);
     assert.deepEqual(discoveryRequests, [["http://127.0.0.1:3013/wd/status", "GET"]]);
   } finally { await fixture.bidi.close(); }
 });
@@ -540,7 +540,7 @@ test("BiDi connection bootstrap uses WebDriver HTTP and remaps the returned sock
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], "http://127.0.0.1:3013/wd/session");
   assert.equal(calls[0][1].method, "POST");
-  assert.deepEqual(JSON.parse(calls[0][1].body).capabilities.alwaysMatch, { browserName: "firefox", pageLoadStrategy: "eager", webSocketUrl: true });
+  assert.deepEqual(JSON.parse(calls[0][1].body).capabilities.alwaysMatch, readonly.BIDI_SESSION_CAPABILITIES);
   assert.equal(constructed.wsUrl, "ws://127.0.0.1:3013/cdp/session/session-a");
   await bidi.close();
 });

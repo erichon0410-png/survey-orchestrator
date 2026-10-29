@@ -366,7 +366,7 @@ export async function readContainer({
 
   try {
     // Read-only callers NEVER bootstrap a session (that could launch a browser).
-    return await withBidiClient(port, { host, timeoutMs, bidi, wsUrl, clientFactory, fetchFn, webdriverUrl, sessionFile }, async client => {
+    return await withBidiClient(port, { host, timeoutMs, bidi, wsUrl, clientFactory, fetchFn, webdriverUrl, sessionFile, createSession: false }, async client => {
       const target = selectPageTarget(await client.targets(), { preferredHosts });
       if (!target) return fail("no real http(s) page target found");
       let screenshot_b64 = "";

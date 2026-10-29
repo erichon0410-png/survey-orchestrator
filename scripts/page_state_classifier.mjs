@@ -29,7 +29,7 @@ export function classifyPageState(harvest, meta = {}) {
     const pattern = DISQUALIFICATION_PATTERNS.find(pattern => pattern.test(bodyText));
     return { category: "screenout_disqualification", confidence: 0.9, reason: `matched: ${pattern.source}` };
   }
-  const questionPattern = /(?:^|\b)(?:q\s*\d+|question|choose|select|which|how|what|rate|agree|satisfied|gender|age)\b/i;
+  const questionPattern = /(?:^|\b)(?:q\s*\d+|question|choose|select|which|how|what|rate|agree|satisfied|gender|age|tell|why|describe|explain|enter|provide)\b/i;
   const questionLabels = answerable.filter(c => questionPattern.test([c.label, c.name, c.ariaLabel, c.groupLabel].filter(Boolean).join(" ")));
   const grouped = new Map();
   for (const c of answerable) {
@@ -37,8 +37,8 @@ export function classifyPageState(harvest, meta = {}) {
     grouped.set(key, (grouped.get(key) || 0) + 1);
   }
   const harvestedQuestionGroup = questionGroups.some(group => group?.isVisible !== false &&
-    (group.semanticType || (Array.isArray(group.options) && group.options.filter(option => !option.disabled).length >= 2)));
-  const hasQuestionStructure = harvestedQuestionGroup || answerable.length >= 2 && [...grouped.values()].some(count => count >= 2) || questionLabels.length > 0;
+    (group.semanticType || (Array.isArray(group.options) && group.options.some(option => !option.disabled && (option.tag === 'textarea' || option.role === 'textbox' || option.type === 'text' || group.options.length >= 2)))));
+  const hasQuestionStructure = harvestedQuestionGroup || answerable.length >= 2 && [...grouped.values()].some(count => count >= 2) || questionLabels.length > 0 || (answerable.length > 0 && questionPattern.test(harvest?.question || ""));
   if (hasQuestionStructure) {
     return { category: "active_questionnaire", confidence: 0.95, reason: `nativeFields=${nativeFields}, answerableControls=${answerable.length}` };
   }

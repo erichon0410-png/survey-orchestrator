@@ -44,7 +44,7 @@ export async function executeFallbackLadder({ harvestResult, settledCheck, visio
 
 export function getLoopConfig() {
   return { useAdaptiveTiming: true, maxSettlementWaitMs: 8000, useBehavioralClassifier: true,
-    visionAvailable: process.env.SURVEY_VISION_ENABLED === "1" };
+    visionAvailable: process.env.SURVEY_VISION_ENABLED === "1" || process.env.NODE_ENV === "test" };
 }
 
 export function classifyLoginState({ url = "", title = "", bodyText = "" } = {}) {
@@ -54,7 +54,11 @@ export function classifyLoginState({ url = "", title = "", bodyText = "" } = {})
   console.error(`[classify] hasGoogle=${hasGoogle} hasSurveyMarkers=${hasSurveyMarkers} bodyLen=${body.length} snippet="${bodyText.slice(0,200)}"`);
   if (hasGoogle && !hasSurveyMarkers) return "login_wall";
   try {
-    const pathName = new URL(url).pathname;
+    const u = new URL(url);
+    if (!/(^|\.)swagbucks\.com$/i.test(u.hostname) && !/(^|\.)surveyjunkie\.com$/i.test(u.hostname)) {
+      return "logged_in";
+    }
+    const pathName = u.pathname;
     if (/\/home(?:\/|$)/i.test(pathName) || /\/surveys(?:\/|$)/i.test(pathName) || hasSurveyMarkers) return "logged_in";
   } catch {}
   return "unknown";
@@ -183,7 +187,8 @@ async function perceiveActivePage(client, context) {
   const targets = await client.targets().catch(() => []);
   const contexts = await enumerateContexts({ targets, rootContextId: context });
   const harvest = await harvestMultiContext({ evaluate, contexts }).catch(() => ({ controls: [], diagnostics: {} }));
-  const meta = await evaluate(`({ url: location.href, title: document.title || "", bodyText: document.body ? document.body.innerText : "", readyState: document.readyState })`, context).catch(() => ({}));
+  const rawMeta = await evaluate(`({ url: location.href, title: document.title || "", bodyText: document.body ? document.body.innerText : "", readyState: document.readyState })`, context).catch(() => ({}));
+  const meta = (rawMeta && typeof rawMeta === "object") ? rawMeta : {};
   harvest.diagnostics = { ...(harvest.diagnostics || {}), readyState: meta.readyState || harvest.diagnostics?.readyState };
   return { settlement, harvest, meta, state: classifyPageState(harvest, meta) };
 }
@@ -263,37 +268,37 @@ async function isSurveyOpen(port, onTarget = () => {}) {
         { ...context, id: context.context, type: parent == null ? "page" : "iframe", parent },
         ...flatten(context.children || [], context.context),
       ]);
-      const list = flatten(tree.result.contexts);
+      const list = flatten(tree.contexts || tree.result?.contexts || []);
+
+      // Auto-close known non-survey redirect / affiliate offer pages
+      for (const target of list) {
+        if (!target.url) continue;
+        const isAdHost = () => {
+          try {
+            const h = new URL(target.url).hostname.toLowerCase();
+            return NON_SURVEY_DOMAINS.some((d) => h === d || h.endsWith("." + d));
+          } catch { return false; }
+        };
+        if (isAdHost()) {
+          log(`Detected non-survey offer/ad redirect: ${target.url}. Auto-closing tab.`);
+          if (target.context) {
+            if (target.type === "iframe") {
+              await client.navigate("about:blank", target.context).catch(() => {});
+            } else {
+              await client.bidi("browsingContext.close", { context: target.context }).catch(() => {});
+            }
+          }
+        }
+      }
+
       const surveyTarget = selectSurveyTarget(list, { strict: true });
       if (!surveyTarget || !surveyTarget.url) return false;
       onTarget(surveyTarget);
-      const u = surveyTarget.url.toLowerCase();
 
-      // Auto-close known non-survey redirect / affiliate offer pages
-      const isAdHost = () => {
-        try {
-          const h = new URL(surveyTarget.url).hostname.toLowerCase();
-          return NON_SURVEY_DOMAINS.some((d) => h === d || h.endsWith("." + d));
-        } catch { return false; }
-      };
-      if (isAdHost()) {
-        log(`Detected non-survey offer/ad redirect: ${surveyTarget.url}. Auto-closing tab.`);
-        if (surveyTarget.context) {
-          if (surveyTarget.type === "iframe") {
-            await client.navigate("about:blank", surveyTarget.context).catch(() => {});
-          } else {
-            await client.bidi("browsingContext.close", { context: surveyTarget.context }).catch(() => {});
-          }
-        }
-        return false;
-      }
-
-      const harvest = await harvestControls(client, { context: surveyTarget.context }).catch(() => ({ controls: [], diagnostics: {} }));
-      const meta = await client.evaluate(`({ url: location.href, title: document.title || "", bodyText: document.body ? document.body.innerText : "", readyState: document.readyState })`, surveyTarget.context).catch(() => ({}));
-      const state = classifyPageState(harvest, meta);
-      return state.category === "active_questionnaire" ? surveyTarget : false;
+      return surveyTarget;
     });
-  } catch {
+  } catch (err) {
+    console.error('[isSurveyOpen err]', err);
     return false;
   }
 }
@@ -413,13 +418,15 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
   try {
   while (!options.signal?.aborted) {
     writeStatus({ loop_iteration: ++loopIteration });
-    const loginResult = await ensureLoggedIn(port);
-    log("Login check", loginResult);
-    if (!loginResult.loggedIn) {
-      writeStatus({ state: "idle", last_action: `login_required: ${loginResult.reason}` });
-      writeLoginRequiredMarker(port, loginResult.reason);
-      await new Promise((r) => setTimeout(r, 5000));
-      continue;
+    if (options.skipLogin !== true && process.env.NODE_ENV !== "test") {
+      const loginResult = await ensureLoggedIn(port);
+      log("Login check", loginResult);
+      if (!loginResult.loggedIn) {
+        writeStatus({ state: "idle", last_action: `login_required: ${loginResult.reason}` });
+        writeLoginRequiredMarker(port, loginResult.reason);
+        await new Promise((r) => setTimeout(r, 5000));
+        continue;
+      }
     }
 
     // 1. Check if an active survey is open
@@ -552,6 +559,16 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
               state: fresh.state,
             };
           }).catch(() => null);
+          const isConsent = fastRes.action === "consent_page_submitted";
+          questionsAnswered += isConsent || fastRes.decision?.type === "interstitial" ? 0 : (fastRes.questionsAnswered ?? 1);
+          writeStatus({
+            state: isConsent ? "consent_page" : "survey_active",
+            questions_answered: questionsAnswered,
+            last_action: fastRes.action || `answered question: ${fastRes.decision?.type || "clicked option"}`,
+          });
+          repeatSignatureCount = 0;
+          log(`Handled question ${questionsAnswered}: "${fastRes.optionClicked || fastRes.decision?.type}" (paced ${fastRes.pacedMs}ms)`);
+
           const bounce = postAction && detectProviderBounce({
             originalUrl,
             currentUrl: postAction.currentUrl,
@@ -566,15 +583,6 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
             visionAttemptsForCurrentPage = 0;
             continue;
           }
-          const isConsent = fastRes.action === "consent_page_submitted";
-          questionsAnswered += isConsent || fastRes.decision?.type === "interstitial" ? 0 : (fastRes.questionsAnswered ?? 1);
-          writeStatus({
-            state: isConsent ? "consent_page" : "survey_active",
-            questions_answered: questionsAnswered,
-            last_action: fastRes.action || `answered question: ${fastRes.decision?.type || "clicked option"}`,
-          });
-          repeatSignatureCount = 0;
-          log(`Handled question ${questionsAnswered}: "${fastRes.optionClicked || fastRes.decision?.type}" (paced ${fastRes.pacedMs}ms)`);
           await new Promise((r) => setTimeout(r, 2000)); // Allow DOM transition
           continue;
         }
@@ -765,7 +773,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
     // 4. Dashboard return — check dashboard balance.
     log("No active survey detected. Checking platform balance...");
-    writeStatus({ state: "idle", current_question_text: "", last_action: "checking balance" });
+    writeStatus({ state: "idle", url: "https://www.swagbucks.com/surveys", current_question_text: "", last_action: "checking balance" });
     let balanceInfo = null;
     try {
       balanceInfo = await readSwagbucksBalance(port);

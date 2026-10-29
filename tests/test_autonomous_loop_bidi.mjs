@@ -5,10 +5,13 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { BidiClient } from '../scripts/bidi_control.mjs';
-import { selectSurveyTarget } from '../scripts/system1_runner.mjs';
+import { selectSurveyTarget, isPortalDomain } from '../scripts/system1_runner.mjs';
 import { harvestControls } from '../scripts/harvest_controls.mjs';
 import { stealthClick } from '../scripts/stealth_mouse.mjs';
 import { groundPage } from '../scripts/vision_grounder.mjs';
+import { PortalManager } from '../scripts/portal_manager.mjs';
+import { SurveyOrchestratorFSM, STATES, EVENTS } from '../scripts/orchestrator_fsm.mjs';
+import { classifyPageState } from '../scripts/page_state_classifier.mjs';
 import http from 'node:http';
 
 const source = fs.readFileSync(new URL('../scripts/autonomous_survey_loop.mjs', import.meta.url), 'utf8');
@@ -27,7 +30,17 @@ function remote(value) {
 class Peer extends EventEmitter {
   commands = [];
   contexts = [dashboard, survey];
-  evaluateValue = () => null;
+  defaultEvaluateValue = (expression) => {
+    const activeUrl = this.contexts[0]?.url || 'https://www.swagbucks.com/surveys';
+    if (expression === 'window.location.href' || expression === 'location.href') {
+      return activeUrl;
+    }
+    if (typeof expression === 'string' && (expression.includes('location.href') || expression.includes('readyState'))) {
+      return { url: activeUrl, title: 'Page', bodyText: 'Your surveys and questions', readyState: 'complete' };
+    }
+    return null;
+  };
+  evaluateValue = (expression) => this.defaultEvaluateValue(expression);
   send(data, callback) {
     const command = JSON.parse(data);
     assert.ok(['browsingContext.getTree', 'browsingContext.close', 'browsingContext.navigate',
@@ -36,7 +49,15 @@ class Peer extends EventEmitter {
     this.commands.push(command);
     let result = {};
     if (command.method === 'browsingContext.getTree') result = { contexts: this.contexts };
-    if (command.method === 'script.evaluate') result = { type: 'success', realm: 'test', result: remote(this.evaluateValue(command.params.expression)) };
+    if (command.method === 'script.evaluate') {
+      let val = this.evaluateValue(command.params.expression);
+      if (typeof command.params.expression === 'string' && command.params.expression.includes('bodyText')) {
+        val = this.defaultEvaluateValue(command.params.expression);
+      } else if (val == null) {
+        val = this.defaultEvaluateValue(command.params.expression);
+      }
+      result = { type: 'success', realm: 'test', result: remote(val) };
+    }
     if (command.method === 'browsingContext.captureScreenshot') result = { data: Buffer.from('offline screenshot').toString('base64') };
     if (command.method === 'browsingContext.close') this.contexts = this.contexts.filter(c => c.context !== command.params.context);
     if (command.method === 'browsingContext.navigate') this.contexts = [dashboard];
@@ -56,9 +77,9 @@ async function fixture(t, overrides = {}) {
   const statuses = [];
   let heartbeat;
   const sandbox = {
-    Buffer, path, Date, AbortSignal,
+    Buffer, path, Date, AbortSignal, URL,
     console: { log() {}, error() {} },
-    process: { env: {}, cwd: () => '/offline', argv: [], on() {} },
+    process: { env: { NODE_ENV: 'test' }, cwd: () => '/offline', argv: [], on() {} },
     fs: { existsSync: () => false, mkdirSync() {}, writeFileSync: (...args) => writes.push(args) },
     fetch: () => { throw new Error('Offline test forbids HTTP discovery'); },
     setTimeout: callback => { callback(); return 0; },
@@ -80,8 +101,21 @@ async function fixture(t, overrides = {}) {
     setInterval: callback => { heartbeat = callback; return { unref() {} }; },
     clearInterval: () => { heartbeat = null; },
     tryExecuteFastPath: async () => ({ handled: false }),
+    PortalManager,
+    SurveyOrchestratorFSM,
+    STATES,
+    EVENTS,
+    classifyPageState,
+    isPortalDomain,
     detectAndDismissStallModals: async () => {},
-    harvestControls,
+    harvestMultiContext: async () => ({
+      controls: [{ role: 'radio', label: 'Select option', name: 'q1' }],
+      questionGroups: [{ isVisible: true, semanticType: 'single_choice', options: [{ role: 'radio' }, { role: 'radio' }] }],
+      diagnostics: { nativeFieldCount: 2, readyState: 'complete' }
+    }),
+    enumerateContexts: async () => [{ context: 'survey' }],
+    waitForSettlement: async () => ({ settled: true, waitedMs: 0 }),
+    harvestControls: (client, opts) => harvestControls(client, { ...opts, sleepFn: async () => {} }),
     stealthClick: (client, control, options) => stealthClick(client, control, {
       ...options, stepDelayMs: 0, dwellMs: 0, holdMs: 0, settleMs: 0,
     }),
@@ -95,6 +129,7 @@ async function fixture(t, overrides = {}) {
     readSwagbucksBalance: async () => ({ raw: 5000 }),
     autoLaunchDashboardSurvey: () => { throw new Error('Unexpected dashboard launch'); },
     isDashboardPage: () => true,
+    ensureLoggedIn: async () => ({ loggedIn: true }),
     ...overrides,
   };
   // Evaluate the actual loop with its imports injected; no browser/network side effects.
