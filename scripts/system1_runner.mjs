@@ -142,6 +142,50 @@ function buildInstruction(decision, control) {
  * Selects an active survey questionnaire or prescreener target from the target list,
  * preferring questionnaire pages over account dashboards.
  */
+/**
+ * Checks if a URL belongs to a known reward portal domain (e.g. Swagbucks, SurveyJunkie).
+ * @param {string} url
+ * @returns {boolean}
+ */
+export function isPortalDomain(url) {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    return host.endsWith("swagbucks.com") || host === "swagbucks.com" ||
+           host.endsWith("surveyjunkie.com") || host === "surveyjunkie.com";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks if a target represents a genuine external survey questionnaire or prescreener.
+ * @param {object} target
+ * @returns {boolean}
+ */
+export function isSurveyTarget(target) {
+  if (!target || !target.url || !/^https?:\/\//i.test(target.url)) return false;
+  try {
+    const u = new URL(target.url);
+    const path = u.pathname.replace(/\/+$/, "").toLowerCase();
+    if (isPortalDomain(target.url) && !path.includes("prescreener")) {
+      return false;
+    }
+    const low = target.url.toLowerCase();
+    if (low.includes("recaptcha") || low.includes("doubleclick") || low.includes("googlesyndication") ||
+        low.includes("service-worker") || low.includes("amazon") || low.includes("adsystem") ||
+        low.includes("rokt.com") || low.includes("facebook.com") || low.includes("criteo") ||
+        low.includes("disneyplus") || low.includes("microad") || low.includes("impact.com") ||
+        low.includes("target.com") || low.includes("walmart.com") || low.includes("netflix.com")) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function selectSurveyTarget(targets, options = {}) {
   if (options.target) return options.target;
   if (!Array.isArray(targets) || targets.length === 0) return null;
@@ -153,41 +197,20 @@ export function selectSurveyTarget(targets, options = {}) {
     if (matched.length > 0) return matched[matched.length - 1];
   }
 
-  if (pages.length > 1) {
-    const surveyPages = pages.filter((t) => {
-      try {
-        const u = new URL(t.url);
-        const host = u.hostname.toLowerCase();
-        const path = u.pathname.replace(/\/+$/, "").toLowerCase();
-        if (host.includes("swagbucks.com") && !path.includes("prescreener") && (path === "" || path === "/surveys" || path === "/dashboard")) {
-          return false;
-        }
-        if (host.includes("surveyjunkie.com") && !path.includes("prescreener") && (path === "" || path === "/surveys" || path === "/dashboard")) {
-          return false;
-        }
-        const low = (t.url || "").toLowerCase();
-        if (low.includes("recaptcha") || low.includes("doubleclick") || low.includes("googlesyndication") ||
-            low.includes("service-worker") || low.includes("amazon") || low.includes("adsystem") ||
-            low.includes("rokt.com") || low.includes("facebook.com") || low.includes("criteo") ||
-            low.includes("disneyplus") || low.includes("microad") || low.includes("impact.com") ||
-            low.includes("target.com") || low.includes("walmart.com") || low.includes("netflix.com")) {
-          return false;
-        }
-        return low.includes("prescreener") || low.includes("survey") || low.includes("screener") ||
-               low.includes("decipher") || low.includes("qualtrics") || low.includes("samplicio") ||
-               low.includes("compassrose") || !isRewardPortalHost(host);
-      } catch {
-        return false;
-      }
-    });
-    if (surveyPages.length > 0) {
-      const surveyIframe = surveyPages.find((t) => t.type === "iframe" && /(?:survey|screener|decipher|qualtrics|samplicio|compassrose)/i.test(t.url || ""));
-      if (surveyIframe) return surveyIframe;
-      const pageTargets = surveyPages.filter((t) => t.type === "page" || !t.type);
-      if (pageTargets.length > 0) return pageTargets[pageTargets.length - 1];
-      return surveyPages[surveyPages.length - 1];
-    }
+  const surveyPages = pages.filter(isSurveyTarget);
+  if (surveyPages.length > 0) {
+    const surveyIframe = surveyPages.find((t) => t.type === "iframe" && /(?:survey|screener|decipher|qualtrics|samplicio|compassrose)/i.test(t.url || ""));
+    if (surveyIframe) return surveyIframe;
+    const pageTargets = surveyPages.filter((t) => t.type === "page" || !t.type);
+    if (pageTargets.length > 0) return pageTargets[pageTargets.length - 1];
+    return surveyPages[surveyPages.length - 1];
   }
+
+  // If strict mode requested, do not fall back to portal dashboard pages
+  if (options.strict) {
+    return null;
+  }
+
   return selectPageTarget(targets, options);
 }
 

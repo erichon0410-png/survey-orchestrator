@@ -10,7 +10,7 @@ import { createLayaStatus } from "./laya_status.mjs";
 process.on("unhandledRejection", (err) => console.error("[unhandledRejection]", err));
 process.on("uncaughtException", (err) => console.error("[uncaughtException]", err));
 
-import { tryExecuteFastPath, selectSurveyTarget, withBidiSession } from "./system1_runner.mjs";
+import { tryExecuteFastPath, selectSurveyTarget, withBidiSession, isPortalDomain } from "./system1_runner.mjs";
 import { autoLaunchDashboardSurvey } from "./dashboard_launcher.mjs";
 import { detectAndDismissStallModals } from "./auto_fixer.mjs";
 import { harvestControls } from "./harvest_controls.mjs";
@@ -48,7 +48,9 @@ export function getLoopConfig() {
 export function classifyLoginState({ url = "", title = "", bodyText = "" } = {}) {
   const body = `${title} ${bodyText}`;
   const hasSurveyMarkers = /your surveys|start survey|prescreener/i.test(body);
-  if (/continue with google/i.test(bodyText) && !hasSurveyMarkers) return "login_wall";
+  const hasGoogle = /continue with google/i.test(bodyText);
+  console.error(`[classify] hasGoogle=${hasGoogle} hasSurveyMarkers=${hasSurveyMarkers} bodyLen=${body.length} snippet="${bodyText.slice(0,200)}"`);
+  if (hasGoogle && !hasSurveyMarkers) return "login_wall";
   try {
     const pathName = new URL(url).pathname;
     if (/\/home(?:\/|$)/i.test(pathName) || /your surveys|start survey/i.test(body)) return "logged_in";
@@ -78,19 +80,24 @@ function writeLoginRequiredMarker(port, reason) {
 export async function ensureLoggedIn(port) {
   return withBidiSession(port, {}, async (client, context) => {
     const currentUrl = await client.evaluate("window.location.href", context).catch(() => "");
-    if (!currentUrl.includes("swagbucks.com")) {
+    if (!currentUrl || currentUrl === "about:blank") {
       await client.navigate("https://www.swagbucks.com/", context);
       await new Promise(resolve => setTimeout(resolve, 5000));
     }
 
-    const state = classifyLoginState(await readLoginPageMeta(client, context));
+    const meta = await readLoginPageMeta(client, context);
+    log("ensureLoggedIn meta:", JSON.stringify({ url: meta.url || "(empty)", title: (meta.title || "").slice(0, 60), bodyLen: (meta.bodyText || "").length }));
+    const state = classifyLoginState(meta);
     if (state === "logged_in") return { loggedIn: true };
     if (state !== "login_wall") return { loggedIn: false, reason: "unknown_state" };
 
     const checkbox = await client.evaluate(`(() => {
-      const label = Array.from(document.querySelectorAll('label')).find(el => /i agree to the terms/i.test(el.innerText || el.textContent || ''));
-      if (!label) return null;
-      const r = label.getBoundingClientRect();
+      const cb = document.querySelector('input[type="checkbox"]');
+      if (!cb) return null;
+      // The checkbox input is 0x0; click the parent label/wrapper instead
+      const target = cb.closest('label') || cb.parentElement || cb;
+      const r = target.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return null;
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     })()`, context).catch(() => null);
     if (!checkbox) return { loggedIn: false, reason: "terms_checkbox_not_found" };
@@ -237,7 +244,7 @@ async function isSurveyOpen(port, onTarget = () => {}) {
         ...flatten(context.children || [], context.context),
       ]);
       const list = flatten(tree.result.contexts);
-      const surveyTarget = selectSurveyTarget(list);
+      const surveyTarget = selectSurveyTarget(list, { strict: true });
       if (!surveyTarget || !surveyTarget.url) return false;
       onTarget(surveyTarget);
       const u = surveyTarget.url.toLowerCase();
@@ -267,8 +274,11 @@ async function isSurveyOpen(port, onTarget = () => {}) {
 
 async function getCurrentPageState(port) {
   return withBidiSession(port, {}, async (client, context) => {
-    const harvest = await harvestControls(client, { context }).catch(() => ({ controls: [], diagnostics: {} }));
     const meta = await client.evaluate(`({ url: location.href, title: document.title || "", bodyText: (document.body && document.body.innerText) || "" })`, context).catch(() => ({}));
+    if (isPortalDomain(meta.url)) {
+      return { category: "dashboard_return", confidence: 1.0, reason: "portal_domain" };
+    }
+    const harvest = await harvestControls(client, { context }).catch(() => ({ controls: [], diagnostics: {} }));
     return classifyPageState(harvest, meta);
   }).catch(() => ({ category: "unknown", confidence: 0, reason: "page state unavailable" }));
 }
