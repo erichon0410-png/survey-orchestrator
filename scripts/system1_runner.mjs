@@ -33,17 +33,21 @@ function asBidi(client) {
  * newly attached frames are visible and detached ones cannot poison the queue.
  */
 async function harvestRunnerControls(client, options = {}) {
-  if (typeof client === 'function' || typeof client.targets !== 'function') {
+  if (typeof client === 'function' || typeof client.targets !== 'function' || (options.context && !options.multiContext)) {
+    return harvestControls(client, options);
+  }
+  const rawTargets = await client.targets().catch(() => []);
+  const targets = Array.isArray(rawTargets) ? rawTargets : [];
+  if (targets.length === 0) {
     return harvestControls(client, options);
   }
   let rootContextId = options.rootContextId;
   if (!rootContextId) {
-    const targets = await client.targets();
-    const root = targets.find(t => t.type === 'tab' || t.type === 'page' || t.parent == null);
+    const root = targets.find(t => t && (t.type === 'tab' || t.type === 'page' || t.parent == null));
     rootContextId = root?.contextId || root?.context || resolveTarget(null, options).contextId;
   }
   return harvestControls({ evaluate: async () => {
-    const contexts = await enumerateContexts({ targets: await client.targets(), rootContextId });
+    const contexts = await enumerateContexts({ targets, rootContextId });
     return harvestMultiContext({ contexts,
       // BidiClient.evaluate accepts the context ID string, not a target object.
       evaluate: (expression, contextId) => client.evaluate(expression, contextId),
@@ -190,7 +194,13 @@ export function selectSurveyTarget(targets, options = {}) {
   if (options.target) return options.target;
   if (!Array.isArray(targets) || targets.length === 0) return null;
   const pages = targets.filter((t) => t && (t.type === "page" || t.type === "iframe" || !t.type) && /^https?:\/\//i.test(t.url));
-  if (pages.length === 0) return null;
+  if (pages.length === 0) {
+    if (options.allowBlank) {
+      const topPage = targets.find((t) => t && (t.type === "page" || !t.type));
+      if (topPage) return topPage;
+    }
+    return null;
+  }
 
   if (options.match) {
     const matched = pages.filter((t) => (t.url || "").toLowerCase().includes(options.match.toLowerCase()));
@@ -229,13 +239,17 @@ export async function getPersistentBidi(port, options = {}) {
 
 /** Borrow the driver's BiDi client, or attach to an existing session on this port. */
 export async function withBidiSession(port, options = {}, fn) {
-  const bidi = await getPersistentBidi(port, options);
+  const bidi = options.bidi || await getPersistentBidi(port, options);
   try {
     const flatten = (contexts, parent = null) => contexts.flatMap(target => [
       { ...target, id: target.context, type: parent == null ? "page" : "iframe", parent },
       ...flatten(target.children || [], target.context),
     ]);
-    const target = options.target || selectSurveyTarget(flatten(await bidi.targets()), options);
+    const allTargets = flatten(await bidi.targets());
+    let target = options.target || selectSurveyTarget(allTargets, options);
+    if (!target && options.allowBlank) {
+      target = allTargets.find((t) => t && (t.type === "page" || !t.type));
+    }
     if (!target || target.context == null) throw new Error(`No active page target found on port ${port}`);
     const isIframe = target.type === "iframe" || target.parent != null;
     return fn(bidi, target.context, { target, isIframe });

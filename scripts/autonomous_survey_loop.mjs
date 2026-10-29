@@ -80,7 +80,7 @@ function writeLoginRequiredMarker(port, reason) {
 }
 
 export async function ensureLoggedIn(port) {
-  return withBidiSession(port, {}, async (client, context) => {
+  return withBidiSession(port, { allowBlank: true }, async (client, context) => {
     const currentUrl = await client.evaluate("window.location.href", context).catch(() => "");
     if (!currentUrl || currentUrl === "about:blank") {
       await client.navigate("https://www.swagbucks.com/", context);
@@ -118,12 +118,28 @@ export async function ensureLoggedIn(port) {
 
     for (let elapsed = 0; elapsed < 20000; elapsed += 2000) {
       await new Promise(resolve => setTimeout(resolve, 2000));
+      const targets = await client.targets().catch(() => []);
+      const googleTab = targets.find(t => t.url && t.url.includes("accounts.google.com"));
+      if (googleTab) {
+        const coords = await client.evaluate(`(() => {
+          const btn = Array.from(document.querySelectorAll('button, [role="button"], li')).find(el => /@gmail\\.com/i.test(el.innerText || ''));
+          if (!btn) return null;
+          const r = btn.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+        })()`, googleTab.context).catch(() => null);
+        if (coords && coords.w > 0) {
+          await client.click(Math.round(coords.x), Math.round(coords.y), googleTab.context).catch(() => {});
+        }
+      }
       if (classifyLoginState(await readLoginPageMeta(client, context)) === "logged_in") {
         return { loggedIn: true };
       }
     }
     return { loggedIn: false, reason: "google_oauth_not_completed" };
-  }).catch(() => ({ loggedIn: false, reason: "unknown_state" }));
+  }).catch((err) => {
+    log(`ensureLoggedIn error: ${err.message || String(err)}`);
+    return { loggedIn: false, reason: "unknown_state" };
+  });
 }
 
 /**

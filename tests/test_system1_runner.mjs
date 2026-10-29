@@ -351,7 +351,9 @@ await test('6. tryExecuteFastPath standalone port invocation over BiDi session',
     assert.equal(commands.filter(c => c.method === "input.performActions" && c.params.actions[0].actions.some(a => a.type === "pointerDown")).length, 2);
     assert.deepEqual(httpRequests, [], "must not request CDP target lists or create a WebDriver session");
   } finally {
+    for (const ws of wss.clients) ws.terminate();
     await new Promise(resolve => wss.close(resolve));
+    if (typeof httpServer.closeAllConnections === "function") httpServer.closeAllConnections();
     await new Promise(resolve => httpServer.close(resolve));
   }
 });
@@ -504,6 +506,7 @@ await test("fast path completes in under 50ms", async (t) => {
     t.diagnostic(`fast path elapsed: ${elapsed}ms (budget: 50ms)`);
   } finally {
     await bidi.close();
+    for (const ws of wss.clients) ws.terminate();
     await new Promise(resolve => wss.close(resolve));
   }
 });
