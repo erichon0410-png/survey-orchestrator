@@ -33,21 +33,21 @@ function asBidi(client) {
  * newly attached frames are visible and detached ones cannot poison the queue.
  */
 async function harvestRunnerControls(client, options = {}) {
-  if (typeof client === 'function' || typeof client.targets !== 'function' || (options.context && !options.multiContext)) {
+  if (typeof client === 'function' || typeof client.targets !== 'function') {
     return harvestControls(client, options);
   }
+  let rootContextId = options.rootContextId || options.context;
   const rawTargets = await client.targets().catch(() => []);
   const targets = Array.isArray(rawTargets) ? rawTargets : [];
-  if (targets.length === 0) {
-    return harvestControls(client, options);
-  }
-  let rootContextId = options.rootContextId;
   if (!rootContextId) {
     const root = targets.find(t => t && (t.type === 'tab' || t.type === 'page' || t.parent == null));
     rootContextId = root?.contextId || root?.context || resolveTarget(null, options).contextId;
   }
+  const contexts = await enumerateContexts({ targets, rootContextId }).catch(() => []);
+  if (!contexts || contexts.length <= 1) {
+    return harvestControls(client, options);
+  }
   return harvestControls({ evaluate: async () => {
-    const contexts = await enumerateContexts({ targets, rootContextId });
     return harvestMultiContext({ contexts,
       // BidiClient.evaluate accepts the context ID string, not a target object.
       evaluate: (expression, contextId) => client.evaluate(expression, contextId),

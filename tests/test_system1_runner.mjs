@@ -501,7 +501,7 @@ await test("fast path completes in under 50ms", async (t) => {
     assert.equal(commands.filter(c => c.method === "input.performActions" &&
       c.params.actions[0].actions.some(a => a.type === "pointerDown")).length, 2);
     assert.ok(commands.some(c => c.method === "script.evaluate"));
-    assert.ok(commands.every(c => c.params.context === "timing-page" || c.params.target?.context === "timing-page"));
+    assert.ok(commands.every(c => c.method === "browsingContext.getTree" || c.params.context === "timing-page" || c.params.target?.context === "timing-page"));
     assert.ok(elapsed < 50, `fast path took ${elapsed}ms (budget: 50ms)`);
     t.diagnostic(`fast path elapsed: ${elapsed}ms (budget: 50ms)`);
   } finally {
