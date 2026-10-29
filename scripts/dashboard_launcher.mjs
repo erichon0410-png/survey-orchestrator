@@ -147,6 +147,38 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
         return { launched: false, reason: "no_dashboard_action_found" };
       }
 
+      // Ensure the target element is scrolled into view and refresh its coordinates
+      const freshTarget = await bidi.evaluate(`(() => {
+          const tgt = ${JSON.stringify(action.target)};
+          let el = tgt.id ? document.getElementById(tgt.id) : null;
+          if (!el && tgt.label) {
+            const clean = tgt.label.trim().toLowerCase();
+            const all = Array.from(document.querySelectorAll("button, a, div[role=button], div[class*='card']"));
+            el = all.find(c => {
+              const text = (c.innerText || c.textContent || '').trim().toLowerCase();
+              return text === clean || (clean.length > 5 && text.includes(clean));
+            });
+          }
+          if (el) {
+            el.scrollIntoView({ behavior: 'instant', block: 'center' });
+            const r = el.getBoundingClientRect();
+            return {
+              x: Math.round(r.left + r.width / 2),
+              y: Math.round(r.top + r.height / 2),
+              w: Math.round(r.width),
+              h: Math.round(r.height),
+            };
+          }
+          return null;
+      })()`, dashboardTarget.context).catch(() => null);
+
+      if (freshTarget && freshTarget.y > 0 && freshTarget.x > 0) {
+        action.target.x = freshTarget.x;
+        action.target.y = freshTarget.y;
+        action.target.w = freshTarget.w;
+        action.target.h = freshTarget.h;
+      }
+
       const clickFn = options.stealthClick || stealthClick;
       await clickFn(createBidiSend(bidi, dashboardTarget.context), action.target, { isIframe: false });
 
