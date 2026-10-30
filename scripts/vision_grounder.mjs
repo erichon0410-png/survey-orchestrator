@@ -65,7 +65,7 @@ export function groundFromDom(harvested, viewport, instruction = "") {
 /**
  * Send a screenshot + instruction to Vocaela; retain DOM grounding on any failure.
  */
-export async function vocaelaGround({ screenshot, instruction, harvested, viewport, host = VISION_HOST, port = VISION_PORT, timeoutMs = VISION_TIMEOUT_MS }) {
+export async function vocaelaGround({ screenshot, instruction = "Find the next survey question to answer, or the continue/next button to submit.", harvested, viewport, host = VISION_HOST, port = VISION_PORT, timeoutMs = VISION_TIMEOUT_MS }) {
   const fallback = () => {
     const result = groundFromDom(harvested, viewport, instruction);
     if (result) console.error('[vision] Using harvested DOM coordinates');
@@ -79,21 +79,22 @@ export async function vocaelaGround({ screenshot, instruction, harvested, viewpo
   }
   const remainingMs = Math.max(1, timeoutMs - (Date.now() - startedAt));
   const base64 = screenshot.toString("base64");
+  const promptInstruction = typeof instruction === "string" && instruction.trim()
+    ? instruction.trim()
+    : "Find the next survey question to answer, or the continue/next button to submit.";
 
   const body = {
     model: "vocaela-500m",
     messages: [
       {
         role: "system",
-        content: [
-          { type: "text", text: "You are a GUI grounding agent for survey web pages. You see a screenshot of a survey form. Find the exact pixel location of the UI element described in the instruction. Output ONLY the coordinates as (x, y) where x and y are values between 0 and 1 representing the position on the image. Do not output anything else." }
-        ]
+        content: "You are a GUI grounding agent for survey web pages. You see a screenshot of a survey form. Find the exact pixel location of the UI element described in the instruction. Output ONLY the coordinates as (x, y) where x and y are values between 0 and 1 representing the position on the image. Do not output anything else."
       },
       {
         role: "user",
         content: [
           { type: "image_url", image_url: { url: `data:image/png;base64,${base64}` } },
-          { type: "text", text: instruction }
+          { type: "text", text: promptInstruction }
         ]
       }
     ],

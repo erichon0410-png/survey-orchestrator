@@ -114,3 +114,35 @@ test('DOM recovery skips answered groups, disabled/hidden/offscreen controls and
   assert.equal(groundFromDom(harvested, null, instruction), null);
   assert.equal(groundFromDom({ controls: controls.slice(0, -1), questionGroups: harvested.questionGroups }, viewport, instruction), null);
 });
+
+test('vocaelaGround defaults undefined instruction so JSON payload always contains valid text property', async t => {
+  let receivedBody = null;
+  const endpoint = await server(t, (req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    } else {
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        receivedBody = JSON.parse(Buffer.concat(chunks).toString());
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: '(0.5, 0.5)' } }] }));
+      });
+    }
+  });
+  const result = await vocaelaGround({
+    ...endpoint,
+    screenshot: Buffer.from('png'),
+    instruction: undefined,
+    harvested: { controls: [field()] },
+    viewport
+  });
+  assert.ok(receivedBody);
+  const userMsg = receivedBody.messages.find(m => m.role === 'user');
+  assert.ok(userMsg);
+  const textItem = userMsg.content.find(c => c.type === 'text');
+  assert.ok(textItem, 'text item must be present in user message content');
+  assert.equal(typeof textItem.text, 'string', 'text property must be a string, never undefined/missing');
+  assert.ok(textItem.text.length > 0, 'text property must not be empty');
+});
