@@ -139,10 +139,10 @@ export function getHarvestScript() {
         (ancestor.id || "") + " " + (typeof ancestor.className === "string" ? ancestor.className : "")
       ));
     const isSubmitOrNext = isButtonLike && isNotOptionOrInput && !isBack && !isInHeaderOrNav && !isAuthSocialLogin && (
-      (label.length <= 40 && /\\b(next|continue|submit|proceed|forward|done|finish|agree|accept)\\b/i.test(label)) ||
+      (label.length <= 40 && /\\b(next|continue|submit|proceed|forward|done|finish|agree|accept|start|begin)\\b/i.test(label)) ||
       /^[➔→>»▶\\s]+$/.test(label) ||
-      /\\b(next|continue|arrow|submit|forward|agree|accept)\\b/i.test(clsStr) ||
-      /\\b(next|continue|submit|forward|agree|accept)\\b/i.test(el.id || "") ||
+      /\\b(next|continue|arrow|submit|forward|agree|accept|start|begin)\\b/i.test(clsStr) ||
+      /\\b(next|continue|submit|forward|agree|accept|start|begin)\\b/i.test(el.id || "") ||
       (type === "submit" && !/^(shop|search|earn|menu|cancel|close|help|support|faq|more)$/i.test(label.trim()))
     );
 

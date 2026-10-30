@@ -55,6 +55,22 @@ export function classifyPageState(harvest, meta = {}) {
     }
   }
 
+  const isPortalHost = (url) => {
+    if (!url) return false;
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      return host.endsWith("swagbucks.com") || host === "swagbucks.com" ||
+             host.endsWith("surveyjunkie.com") || host === "surveyjunkie.com";
+    } catch {
+      return false;
+    }
+  };
+
+  const nextBtn = harvest?.nextButton || controls.find(c => c.isSubmitOrNext);
+  if (nextBtn && answerable.length === 0 && !isPortalHost(meta.url)) {
+    return { category: "interstitial", confidence: 0.9, reason: "forward navigation button present with no answerable controls" };
+  }
+
   const hasLaunchLinks = controls.some(c => /survey|start|take/i.test(c.label || ""));
   if (controls.length > 0 && nativeFields === 0 && hasLaunchLinks) {
     return { category: "dashboard_return", confidence: 0.85, reason: "launch links present, no form" };

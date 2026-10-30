@@ -59,4 +59,33 @@ describe("page_state_classifier", () => {
     const state = classifyPageState({ controls: [{ role: "radio", label: "Yes", visible: true }, { role: "radio", label: "No", visible: true }, { role: "button", label: "Next" }], diagnostics: { nativeFieldCount: 0 } }, {});
     assert.equal(state.category, "active_questionnaire");
   });
+
+  it("classifies single start button on external survey host as interstitial, not dashboard_return", () => {
+    const harvest = {
+      controls: [{ role: "button", label: "Start!", isSubmitOrNext: true }],
+      nextButton: { role: "button", label: "Start!", isSubmitOrNext: true },
+      diagnostics: { nativeFieldCount: 0 }
+    };
+    const state = classifyPageState(harvest, {
+      url: "https://dkr1.ssisurveys.com/projects/rex?execution=e1s1",
+      title: "Take a new survey",
+      bodyText: "We have some exciting survey opportunities available. Simply click on 'start'."
+    });
+    assert.strictEqual(state.category, "interstitial");
+  });
+
+  it("still classifies portal dashboard with survey launch cards as dashboard_return", () => {
+    const harvest = {
+      controls: [
+        { role: "link", label: "Start Survey" },
+        { role: "link", label: "Start Survey" }
+      ],
+      diagnostics: { nativeFieldCount: 0 }
+    };
+    const state = classifyPageState(harvest, {
+      url: "https://www.swagbucks.com/surveys",
+      title: "Surveys for Money - Swagbucks"
+    });
+    assert.strictEqual(state.category, "dashboard_return");
+  });
 });
