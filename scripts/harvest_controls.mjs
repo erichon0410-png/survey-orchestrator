@@ -336,9 +336,14 @@ export async function harvestControls(client, options = {}) {
   const controls = Array.isArray(raw) ? raw : (raw?.controls || []);
   const question = typeof raw?.question === "string" ? raw.question : "";
   const url = typeof raw?.url === "string" ? raw.url : "";
-  const isRealButton = (c) => c && (c.role === "button" || c.tag === "button" || (c.tag === "input" && (c.type === "submit" || c.type === "button")));
+  const isRealButton = (c) => c && (
+    c.role === "button" || c.tag === "button" ||
+    (c.tag === "input" && (c.type === "submit" || c.type === "button")) ||
+    (c.tag === "a" && (/(?:btn|button)/i.test(c.selector || "") || c.role === "button"))
+  );
   const nextButton = controls.find((c) => c.isSubmitOrNext && !c.disabled && isRealButton(c)) ||
-                     controls.find((c) => c.isSubmitOrNext && isRealButton(c)) || null;
+                     controls.find((c) => c.isSubmitOrNext && isRealButton(c)) ||
+                     controls.find((c) => c.isSubmitOrNext && !c.disabled) || null;
   const radios = controls.filter((c) => c.role === "radio");
   const checkboxes = controls.filter((c) => c.role === "checkbox");
   const inputs = controls.filter((c) => c.role === "textbox");

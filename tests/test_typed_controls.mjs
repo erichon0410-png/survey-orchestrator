@@ -812,4 +812,28 @@ test('persistently empty third-party host exhausts bounded retries without inven
   assert.deepEqual(delays, [250, 500, 1000, 2000]);
 });
 
+test('interstitial start page on third-party host advances via next button click', async () => {
+  await page.setContent('<main><h1>Welcome</h1><a class="btn" href="#">Start!</a></main>');
+  let clicked = false;
+  const portalClient = {
+    ...client,
+    bidi: async (cmd, args) => {
+      if (cmd === 'input.performActions') clicked = true;
+      return client.bidi(cmd, args);
+    },
+    evaluate: async (expression, context) => {
+      const val = await client.evaluate(expression, context);
+      return expression.includes('visibleControls')
+        ? { ...val, url: 'https://dkr1.ssisurveys.com/projects/rex?execution=e1s1' }
+        : val;
+    }
+  };
+  const result = await runner.tryExecuteFastPath(0, { ...opts, bidi: portalClient, sleepFn: async () => {} });
+  assert.equal(result.handled, true);
+  assert.equal(result.action, 'interstitial_advance');
+  assert.equal(result.optionClicked, 'Start!');
+  assert.equal(result.nextClicked, true);
+  assert.equal(clicked, true);
+});
+
 test('generated harvester compiles', () => {assert.doesNotThrow(()=>new Function(getHarvestScript()));});
