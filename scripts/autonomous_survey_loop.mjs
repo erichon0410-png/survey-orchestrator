@@ -693,6 +693,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           lastPageSignature = '';
           repeatSignatureCount = 0;
           visionAttemptsForCurrentPage = 0;
+          await new Promise((r) => setTimeout(r, 2000));
           continue;
         }
 
