@@ -336,7 +336,7 @@ async function isSurveyOpen(port, onTarget = () => {}) {
       ]);
       const list = flatten(tree.contexts || tree.result?.contexts || []);
 
-      // Auto-close known non-survey redirect / affiliate offer pages
+      // Auto-close known non-survey redirect / affiliate offer pages / screenouts
       for (const target of list) {
         if (!target.url) continue;
         const isAdHost = () => {
@@ -345,8 +345,15 @@ async function isSurveyOpen(port, onTarget = () => {}) {
             return NON_SURVEY_DOMAINS.some((d) => h === d || h.endsWith("." + d));
           } catch { return false; }
         };
-        if (isAdHost()) {
-          log(`Detected non-survey offer/ad redirect: ${target.url}. Auto-closing tab.`);
+        const isScreenout = () => {
+          try {
+            const p = new URL(target.url).pathname.toLowerCase();
+            return p.includes("unqualified") || p.includes("disqualified") || p.includes("screenout") ||
+                   p.includes("quotafull") || p.includes("quota_full") || p.includes("not-eligible");
+          } catch { return false; }
+        };
+        if (isAdHost() || isScreenout()) {
+          log(`Detected non-survey offer / screenout tab: ${target.url}. Auto-closing tab.`);
           if (target.context) {
             if (target.type === "iframe") {
               await client.navigate("about:blank", target.context).catch(() => {});

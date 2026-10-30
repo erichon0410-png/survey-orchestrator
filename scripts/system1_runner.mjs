@@ -176,6 +176,11 @@ export function isSurveyTarget(target) {
     if (isPortalDomain(target.url) && !path.includes("prescreener")) {
       return false;
     }
+    if (path.includes("unqualified") || path.includes("disqualified") ||
+        path.includes("screenout") || path.includes("quotafull") ||
+        path.includes("quota_full") || path.includes("not-eligible")) {
+      return false;
+    }
     const low = target.url.toLowerCase();
     if (low.includes("recaptcha") || low.includes("doubleclick") || low.includes("googlesyndication") ||
         low.includes("service-worker") || low.includes("amazon") || low.includes("adsystem") ||
