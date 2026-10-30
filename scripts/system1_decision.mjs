@@ -751,7 +751,7 @@ export function decideScore(questionText, options, persona = MEI_LIN_CHEN_PERSON
   // Detect numeric Likert scales (e.g. 1..5, 1..7)
   const isAllNumeric = normOpts.every((o) => /^\d{1,2}$/.test(o.label));
   const hasLikertTerms = normOpts.some((o) =>
-    /agree|disagree|satisfied|dissatisfied|likely|unlikely|poor|excellent|always|often|sometimes|rarely|never|frequently|familiar|know a (lot|little)|never heard/i.test(o.label)
+    /agree|disagree|satisfied|dissatisfied|likely|unlikely|poor|excellent|always|often|sometimes|rarely|\bnever\b(?!\s*married)|frequently|familiar|know a (lot|little)|never heard/i.test(o.label)
   );
 
   if (!isAllNumeric && !hasLikertTerms) return null;
@@ -1105,39 +1105,27 @@ function evaluateControlsLegacy(harvested, persona = MEI_LIN_CHEN_PERSONA) {
   // If questionText is not provided, check if controls share an aria-describedby or fieldset legend
   const inferredQuestion = questionText || "";
 
-  // 1. Check Score / Likert
-  const scoreDecision = decideScore(inferredQuestion, actionable, persona);
-  if (scoreDecision && scoreDecision.confidence >= 0.85) {
-    return {
-      canHandle: true,
-      type: "score",
-      targetControl: actionable[scoreDecision.index],
-      confidence: scoreDecision.confidence,
-      reason: scoreDecision.reason,
-    };
-  }
-
-  // 2. Check Binary / Noul
-  const noulDecision = decideNoul(inferredQuestion, actionable, persona);
-  if (noulDecision && noulDecision.confidence >= 0.85) {
-    return {
-      canHandle: true,
-      type: "noul",
-      targetControl: actionable[noulDecision.index],
-      confidence: noulDecision.confidence,
-      reason: noulDecision.reason,
-    };
-  }
-
-  // 3. Check Multi-choice / Categorical
+  // Evaluate Choice, Score, and Noul candidates and select highest confidence (preferring Choice for demographic specifics)
   const choiceDecision = decideChoice(inferredQuestion, actionable, persona);
-  if (choiceDecision && choiceDecision.confidence >= 0.85) {
+  const scoreDecision = decideScore(inferredQuestion, actionable, persona);
+  const noulDecision = decideNoul(inferredQuestion, actionable, persona);
+
+  const candidates = [
+    choiceDecision && choiceDecision.confidence >= 0.85 ? { type: "choice", decision: choiceDecision } : null,
+    scoreDecision && scoreDecision.confidence >= 0.85 ? { type: "score", decision: scoreDecision } : null,
+    noulDecision && noulDecision.confidence >= 0.85 ? { type: "noul", decision: noulDecision } : null,
+  ].filter(Boolean);
+
+  if (candidates.length > 0) {
+    // Sort descending by confidence; if equal, prefer choice > score > noul
+    candidates.sort((a, b) => (b.decision.confidence - a.decision.confidence));
+    const best = candidates[0];
     return {
       canHandle: true,
-      type: "choice",
-      targetControl: actionable[choiceDecision.index],
-      confidence: choiceDecision.confidence,
-      reason: choiceDecision.reason,
+      type: best.type,
+      targetControl: actionable[best.decision.index],
+      confidence: best.decision.confidence,
+      reason: best.decision.reason,
     };
   }
 

@@ -653,6 +653,7 @@ async function runFastPath(client, options = {}) {
 
     let nextClicked = false;
     if (nextButton && options.allowSubmit !== false) {
+      if (questionsAnswered > 0) resetNextGuard();
       const g = await guardNextClick(bidi, sourceOptions(nextButton, options));
       if (!g.allow) return { handled: false, reason: g.reason, scan: g.scan, questionsAnswered, answeredLabels };
       const preSubmitDwell = 1500 + Math.floor(Math.random() * 1000);

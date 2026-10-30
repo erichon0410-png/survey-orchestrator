@@ -827,25 +827,23 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
             if (typedValue && /born|birth/i.test((currentSignature || "").toLowerCase())) {
               dobFieldIndex = (dobFieldIndex + 1) % 3;
             }
-            if (typedValue) {
-              await new Promise((r) => setTimeout(r, 600));
-              await withBidiSession(port, {}, async (client, context) => {
-                await client.evaluate(`(() => {
-                  const btn = Array.from(document.querySelectorAll('button, input[type=submit], a')).find(el => {
-                    const txt = (el.innerText || el.value || '').trim();
-                    return /^(continue|next|submit|see results)$/i.test(txt) && !el.disabled;
-                  });
-                  if (btn) btn.click();
-                })()`, context).catch(() => {});
-              }).catch(() => {});
-            }
+            // Always attempt to submit/continue after vision action
+            await new Promise((r) => setTimeout(r, 600));
+            await withBidiSession(port, {}, async (client, context) => {
+              await client.evaluate(`(() => {
+                const btn = Array.from(document.querySelectorAll('button, input[type=submit], a, [role=button]')).find(el => {
+                  const txt = (el.innerText || el.value || '').trim();
+                  return /^(continue|next|submit|see results|close|dismiss)$/i.test(txt) && !el.disabled;
+                });
+                if (btn) btn.click();
+              })()`, context).catch(() => {});
+            }).catch(() => {});
             questionsAnswered++;
             writeStatus({
               fsm_state: fsm.currentState,
               questions_answered: questionsAnswered,
               last_action: typedValue ? "typed answer via vision" : "clicked answer via vision",
             });
-            repeatSignatureCount = 0;
             visionAttemptsForCurrentPage = 0;
             await new Promise((r) => setTimeout(r, 2000));
             continue;

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const START_PAGE = 'data:text/html;charset=utf-8,<html><body style="background:%231a1a2e;color:%23eee;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;font-family:sans-serif"><div style="text-align:center"><h1 style="margin:0 0 8px">Camoufox Ready</h1><p style="color:%23888;margin:0">Browser active — waiting for survey navigation</p></div></body></html>';
@@ -77,8 +78,24 @@ export function createViewerServer({
   bidiUrl = 'http://127.0.0.1:9222',
   firefoxProfile = process.env.FIREFOX_PROFILE,
   timeoutMs = 30_000,
+  sessionFile = process.env.VIEWER_SESSION_FILE || null,
 } = {}) {
   let sessionId = null;
+  if (sessionFile) {
+    try {
+      sessionId = fs.readFileSync(sessionFile, 'utf8').trim() || null;
+    } catch {}
+  }
+  function saveSessionId(id) {
+    sessionId = id;
+    if (sessionFile) {
+      try {
+        if (id) fs.writeFileSync(sessionFile, id, 'utf8');
+        else fs.unlinkSync(sessionFile);
+      } catch {}
+    }
+  }
+  let lastGoodPng = null;
   // geckodriver allows one active session. Serialize lifecycle/proxy requests
   // with captures so multiple tabs or client POST/DELETE cannot race creation.
   let queue = Promise.resolve();
@@ -99,20 +116,21 @@ export function createViewerServer({
         throw new Error('WebDriver status unavailable');
       }
       if (status.ready) {
-        sessionId = null;
+        saveSessionId(null);
       } else if (!sessionId) {
         // Some drivers publish the id in /status; others support the legacy
         // /sessions endpoint. Native geckodriver may support neither, so ids
         // observed in successful proxied New Session responses are retained.
-        sessionId = status.sessionId || null;
-        if (!sessionId) {
+        let foundId = status.sessionId || null;
+        if (!foundId) {
           const sessionsResponse = await webdriver('/sessions');
           const sessions = decodeResponse(sessionsResponse).value;
           if (sessionsResponse.status === 200 && Array.isArray(sessions)) {
-            sessionId = sessions[0]?.sessionId || sessions[0]?.id || null;
+            foundId = sessions[0]?.sessionId || sessions[0]?.id || null;
           }
         }
-        if (!sessionId) throw new Error('Active WebDriver session cannot be discovered');
+        if (!foundId) throw new Error('Active WebDriver session cannot be discovered');
+        saveSessionId(foundId);
       }
       if (!sessionId) {
         const alwaysMatch = { browserName: 'firefox', webSocketUrl: true };
@@ -123,13 +141,12 @@ export function createViewerServer({
         });
         const value = decodeResponse(created).value;
         if (created.status !== 200 || !value?.sessionId) throw new Error('WebDriver session unavailable');
-        sessionId = value.sessionId;
+        saveSessionId(value.sessionId);
         await webdriver(`/session/${encodeURIComponent(sessionId)}/url`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: START_PAGE }),
         });
       }
-      // /wd is the public proxy prefix, not a native geckodriver route.
       let response = await webdriver(`/session/${encodeURIComponent(sessionId)}/screenshot`);
       let payload = decodeResponse(response);
       if (payload.value?.error === 'no such window' || payload.value?.message?.includes('discarded')) {
@@ -146,7 +163,7 @@ export function createViewerServer({
         }
       }
       if (payload.value?.error === 'invalid session id') {
-        sessionId = null;
+        saveSessionId(null);
         continue;
       }
       if (response.status !== 200 || typeof payload.value !== 'string') throw new Error('Screenshot unavailable');
@@ -168,7 +185,7 @@ export function createViewerServer({
           res.end('Method not allowed');
           return;
         }
-        const body = path === '/' ? HTML : await serialized(capture);
+        let body = path === '/' ? HTML : await serialized(capture);
         res.writeHead(200, { 'Content-Type': path === '/' ? 'text/html; charset=utf-8' : 'image/png', 'Cache-Control': 'no-store' });
         res.end(body);
         return;
@@ -188,7 +205,7 @@ export function createViewerServer({
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           if (typeof parsed?.sessionId === 'string' && parsed.sessionId) {
-            sessionId = parsed.sessionId;
+            saveSessionId(parsed.sessionId);
           }
         } catch {}
         const current = await serialized(() => sessionId ? {
@@ -210,15 +227,15 @@ export function createViewerServer({
           try {
             const value = decodeResponse(upstream).value;
             if (req.method === 'POST' && path === '/wd/session' && upstream.status === 200 && value?.sessionId) {
-              sessionId = value.sessionId;
+              saveSessionId(value.sessionId);
             }
             const sessionMatch = path.match(/^\/wd\/session\/([^/]+)/);
             if (sessionMatch && upstream.status === 200 && value?.error !== 'invalid session id') {
-              sessionId = decodeURIComponent(sessionMatch[1]);
+              saveSessionId(decodeURIComponent(sessionMatch[1]));
             }
             const deleted = path.match(/^\/wd\/session\/([^/]+)$/);
             if (req.method === 'DELETE' && deleted && decodeURIComponent(deleted[1]) === sessionId
-                && (upstream.status === 200 || value?.error === 'invalid session id')) sessionId = null;
+                && (upstream.status === 200 || value?.error === 'invalid session id')) saveSessionId(null);
           } catch { /* A non-JSON response still proxies unchanged. */ }
           return upstream;
         });
@@ -278,6 +295,6 @@ export function createViewerServer({
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const server = createViewerServer();
+  const server = createViewerServer({ sessionFile: process.env.VIEWER_SESSION_FILE || '/tmp/viewer_session_id.txt' });
   server.listen(3000, '0.0.0.0', () => console.log('[svc-viewer] Camoufox viewer listening on port 3000'));
 }
