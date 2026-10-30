@@ -39,6 +39,12 @@ export class SurveyOrchestratorFSM {
   transition(event, context = {}) {
     const prevState = this.currentState;
 
+    if (event === EVENTS.FATAL_ERROR) {
+      this.currentState = STATES.TERMINAL;
+      this.history.push({ from: prevState, to: this.currentState, event, context, ts: new Date().toISOString() });
+      return this.currentState;
+    }
+
     switch (this.currentState) {
       case STATES.PREFLIGHT:
         if (event === EVENTS.PREFLIGHT_OK) {

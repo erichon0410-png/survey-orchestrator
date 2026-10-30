@@ -207,6 +207,72 @@ function log(msg, detail = null) {
 }
 
 /**
+ * Dispatch one lifecycle action while leaving browser perception and answer
+ * mechanics injectable. The long-lived loop uses this adapter as its outer
+ * orchestrator; handlers remain the existing fastpath/launch/settlement code.
+ */
+export async function dispatchFSMAction({ fsm, portalManager, snapshot = {}, handlers = {}, error = null }) {
+  if (error) {
+    fsm.transition(EVENTS.FATAL_ERROR, { error: error.message || String(error) });
+    return { action: "FATAL_ERROR", error };
+  }
+
+  const availableSurveys = snapshot.availableSurveys ||
+    (fsm.currentState === STATES.PORTAL_DASHBOARD && portalManager
+      ? portalManager.extractAvailableSurveys(snapshot.controls || [])
+      : undefined);
+  const action = fsm.getNextAction({ ...snapshot, ...(availableSurveys ? { availableSurveys } : {}) });
+  if (action.action === "STOP_TARGET_REACHED") return action;
+
+  switch (action.action) {
+    case "RUN_PREFLIGHT": {
+      const result = await handlers.preflight?.(snapshot);
+      if (result?.ok !== false) fsm.transition(EVENTS.PREFLIGHT_OK);
+      return { action: "RUN_PREFLIGHT", result };
+    }
+    case "CHECK_LOGIN": {
+      const result = await handlers.checkLogin?.(snapshot);
+      if (result?.loggedIn) fsm.transition(EVENTS.AUTH_CONFIRMED, { balanceSb: result.balanceSb });
+      return { action: "CHECK_LOGIN", result };
+    }
+    case "LAUNCH_SURVEY":
+    case "WAIT_FOR_SURVEYS": {
+      const surveys = availableSurveys || (portalManager ? portalManager.extractAvailableSurveys(snapshot.controls || []) : []);
+      const survey = portalManager ? portalManager.selectBestSurvey(surveys) : null;
+      if (handlers.launch) {
+        const result = await handlers.launch(survey);
+        if (result?.launched) {
+          fsm.transition(EVENTS.SURVEY_CLICKED, survey || result);
+          return { action: "LAUNCH_SURVEY", survey, result };
+        }
+      }
+      if (!survey) return { action: "WAIT_FOR_SURVEYS", reason: "no_surveys_available" };
+      return { action: "LAUNCH_SURVEY", survey };
+    }
+    case "WAIT_FOR_SURVEY_LOAD": {
+      const opened = await handlers.waitForSurvey?.(snapshot);
+      if (opened) fsm.transition(EVENTS.SURVEY_OPENED, { url: snapshot.url || opened.url });
+      return { action: "WAIT_FOR_SURVEY_LOAD", opened: Boolean(opened) };
+    }
+    case "SOLVE_QUESTIONNAIRE": {
+      const result = await handlers.solve?.(snapshot);
+      if (result?.completed || result?.bounce) fsm.transition(EVENTS.SURVEY_COMPLETED, result);
+      return { action: "SOLVE_QUESTIONNAIRE", result };
+    }
+    case "SETTLE_BALANCE": {
+      const newBalanceSb = await handlers.settle?.(snapshot);
+      if (Number.isFinite(newBalanceSb)) fsm.transition(EVENTS.SETTLEMENT_DONE, { newBalanceSb });
+      return { action: "SETTLE_BALANCE", newBalanceSb };
+    }
+    case "FATAL_ERROR":
+      fsm.transition(EVENTS.FATAL_ERROR);
+      return action;
+    default:
+      return action;
+  }
+}
+
+/**
  * Build a smart vision instruction that prioritizes form fields over Continue.
  * The model must click/fill the FIRST unanswered question element, NOT the submit button.
  */
@@ -405,6 +471,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
   let dobFieldIndex = 0; // tracks which DOB field we're filling (0=Month, 1=Day, 2=Year)
   let loopIteration = 0;
   let balanceSb = null;
+  let surveyWasActive = false;
   const portalManager = new PortalManager();
   const fsm = new SurveyOrchestratorFSM({ targetSb: TARGET_SB });
   fsm.transition(EVENTS.PREFLIGHT_OK);
@@ -428,16 +495,27 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         continue;
       }
     }
+    if (fsm.currentState === STATES.AUTH_GATE) {
+      fsm.transition(EVENTS.AUTH_CONFIRMED, { balanceSb: balanceSb ?? undefined });
+    }
 
     // 1. Check if an active survey is open
-    const surveyTarget = await isSurveyOpen(port, target => writeStatus({ url: target.url }));
+    const surveyTarget = await isSurveyOpen(port, target => writeStatus({ fsm_state: fsm.currentState, url: target.url }));
 
     if (surveyTarget) {
+      surveyWasActive = true;
+      if (fsm.currentState === STATES.PORTAL_DASHBOARD) {
+        fsm.transition(EVENTS.SURVEY_CLICKED, { url: surveyTarget.url });
+        fsm.transition(EVENTS.SURVEY_OPENED, { url: surveyTarget.url });
+      } else if (fsm.currentState === STATES.SURVEY_LAUNCHING) {
+        fsm.transition(EVENTS.SURVEY_OPENED, { url: surveyTarget.url });
+      }
       const originalUrl = surveyTarget.url;
       const rawSig = await getPageSignature(port);
       const currentSignature = (rawSig && rawSig.trim()) ? rawSig.trim() : `[empty_page:${surveyTarget.url}]`;
       const consentPage = /\/consent(?:\/|[?#]|$)/i.test(surveyTarget.url) || /\b(informed consent|agree to participate)\b/i.test(rawSig);
       writeStatus({
+        fsm_state: fsm.currentState,
         state: consentPage ? "consent_page" : "survey_active",
         current_question_text: rawSig.includes("|") ? rawSig.slice(rawSig.indexOf("|") + 1, rawSig.indexOf("|") + 81) : "",
         ...(consentPage ? { last_action: "consent page hit" } : {}),
@@ -562,6 +640,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           const isConsent = fastRes.action === "consent_page_submitted";
           questionsAnswered += isConsent || fastRes.decision?.type === "interstitial" ? 0 : (fastRes.questionsAnswered ?? 1);
           writeStatus({
+            fsm_state: fsm.currentState,
             state: isConsent ? "consent_page" : "survey_active",
             questions_answered: questionsAnswered,
             last_action: fastRes.action || `answered question: ${fastRes.decision?.type || "clicked option"}`,
@@ -577,7 +656,10 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           });
           if (bounce?.isBounce) {
             log(`Provider bounce detected: ${bounce.reason}`, { originalUrl, currentUrl: postAction.currentUrl });
-            writeStatus({ state: "idle", current_question_text: "", last_action: `provider bounce: ${bounce.reason}` });
+            if (fsm.currentState === STATES.SURVEY_SOLVING) {
+              fsm.transition(EVENTS.SURVEY_COMPLETED, { outcome: "bounce", reason: bounce.reason });
+            }
+            writeStatus({ fsm_state: fsm.currentState, state: "idle", current_question_text: "", last_action: `provider bounce: ${bounce.reason}` });
             lastPageSignature = "";
             repeatSignatureCount = 0;
             visionAttemptsForCurrentPage = 0;
@@ -591,7 +673,10 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         // harvesting. It is not an unanswered survey or evidence of completion.
         if (fastRes?.reason === 'survey_returned_dashboard') {
           log('Survey returned to dashboard during harvest; re-checking platform state.');
-          writeStatus({ state: 'idle', current_question_text: '', last_action: 'survey returned to dashboard' });
+          if (fsm.currentState === STATES.SURVEY_SOLVING) {
+            fsm.transition(EVENTS.SURVEY_COMPLETED, { outcome: "returned_to_dashboard" });
+          }
+          writeStatus({ fsm_state: fsm.currentState, state: 'idle', current_question_text: '', last_action: 'survey returned to dashboard' });
           lastPageSignature = '';
           repeatSignatureCount = 0;
           visionAttemptsForCurrentPage = 0;
@@ -703,6 +788,12 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
                   textToType = dobValues[dobFieldIndex];
                 } else if (/words|associat|list|write/i.test(q)) {
                   textToType = "health, family, balance";
+                } else if (/earn|income|salary|\$/i.test(q)) {
+                  textToType = "135000";
+                } else if (/zip|postal/i.test(q)) {
+                  textToType = "43065";
+                } else if (/age|how old/i.test(q)) {
+                  textToType = "32";
                 } else {
                   textToType = "Yes";
                 }
@@ -723,8 +814,24 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
             if (typedValue && /born|birth/i.test((currentSignature || "").toLowerCase())) {
               dobFieldIndex = (dobFieldIndex + 1) % 3;
             }
+            if (typedValue) {
+              await new Promise((r) => setTimeout(r, 600));
+              await withBidiSession(port, {}, async (client, context) => {
+                await client.evaluate(`(() => {
+                  const btn = Array.from(document.querySelectorAll('button, input[type=submit], a')).find(el => {
+                    const txt = (el.innerText || el.value || '').trim();
+                    return /^(continue|next|submit|see results)$/i.test(txt) && !el.disabled;
+                  });
+                  if (btn) btn.click();
+                })()`, context).catch(() => {});
+              }).catch(() => {});
+            }
             questionsAnswered++;
-            writeStatus({ questions_answered: questionsAnswered, last_action: typedValue ? "typed answer via vision" : "clicked answer via vision" });
+            writeStatus({
+              fsm_state: fsm.currentState,
+              questions_answered: questionsAnswered,
+              last_action: typedValue ? "typed answer via vision" : "clicked answer via vision",
+            });
             repeatSignatureCount = 0;
             visionAttemptsForCurrentPage = 0;
             await new Promise((r) => setTimeout(r, 2000));
@@ -747,6 +854,10 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
     }
 
     // 3. No active survey open — classify the page behaviorally.
+    if (surveyWasActive && fsm.currentState === STATES.SURVEY_SOLVING) {
+      fsm.transition(EVENTS.SURVEY_COMPLETED, { outcome: "survey_closed_or_bounced" });
+      surveyWasActive = false;
+    }
     const pageState = await getCurrentPageState(port);
     log(`Page state: ${pageState.category} (${pageState.reason})`);
     switch (pageState.category) {
@@ -773,18 +884,26 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
     // 4. Dashboard return — check dashboard balance.
     log("No active survey detected. Checking platform balance...");
-    writeStatus({ state: "idle", url: "https://www.swagbucks.com/surveys", current_question_text: "", last_action: "checking balance" });
+    writeStatus({ fsm_state: fsm.currentState, state: "idle", url: "https://www.swagbucks.com/surveys", current_question_text: "", last_action: "checking balance" });
     let balanceInfo = null;
     try {
       balanceInfo = await readSwagbucksBalance(port);
     } catch (e) {
       log(`Failed to read balance: ${e.message}`);
-      writeStatus({ state: "error", last_action: `balance check failed: ${e.message}` });
+      writeStatus({ fsm_state: fsm.currentState, state: "error", last_action: `balance check failed: ${e.message}` });
     }
 
     if (Number.isFinite(balanceInfo?.raw)) {
       balanceSb = balanceInfo.raw;
-      writeStatus({ state: "idle", balance_sb: balanceSb, last_action: "checked balance" });
+      if (fsm.currentState === STATES.AUTH_GATE) {
+        fsm.transition(EVENTS.AUTH_CONFIRMED, { balanceSb });
+      }
+      if (fsm.currentState === STATES.SURVEY_SETTLING) {
+        await dispatchFSMAction({ fsm, portalManager, snapshot: { currentBalanceSb: balanceSb }, handlers: {
+          settle: async () => balanceSb,
+        }});
+      }
+      writeStatus({ fsm_state: fsm.currentState, state: "idle", balance_sb: balanceSb, last_action: "checked balance" });
       const currentSb = balanceInfo.raw;
       const netEarnedToday = currentSb - BASELINE_SB;
       log(`Current balance: ${currentSb} SB (Net today: ${netEarnedToday >= 0 ? '+' : ''}${netEarnedToday} SB)`);
@@ -807,10 +926,22 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
     // 4. Balance still under target — auto-launch next survey card!
     log("Auto-launching next survey from dashboard...");
     try {
-      const launchRes = await autoLaunchDashboardSurvey(port);
+      const dashboardControls = await withBidiSession(port, {}, async (client, context) =>
+        harvestControls(client, { context }).then(result => result?.controls || [])).catch(() => []);
+      const dispatchResult = await dispatchFSMAction({
+        fsm,
+        portalManager,
+        snapshot: { currentBalanceSb: balanceSb ?? 0, controls: dashboardControls },
+        handlers: { launch: () => autoLaunchDashboardSurvey(port) },
+      });
+      const launchRes = dispatchResult.result || (dispatchResult.action === "LAUNCH_SURVEY" ? {} : null);
       if (launchRes && launchRes.launched) {
         log(`Launched survey via ${launchRes.action} ("${launchRes.targetLabel}")`);
-        writeStatus({ state: launchRes.action === "dismiss_modal" ? "idle" : "survey_active", last_action: launchRes.action === "dismiss_modal" ? "dismissed dashboard modal" : "launched survey" });
+        writeStatus({
+          fsm_state: fsm.currentState,
+          state: launchRes.action === "dismiss_modal" ? "idle" : "survey_active",
+          last_action: launchRes.action === "dismiss_modal" ? "dismissed dashboard modal" : "launched survey",
+        });
         if (launchRes.action === "dismiss_modal") {
           log("Dismissed dashboard modal overlay. Re-checking dashboard to launch survey...");
           await new Promise((r) => setTimeout(r, 1500));
@@ -818,19 +949,19 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         }
         for (let w = 0; w < 6; w++) {
           await new Promise((r) => setTimeout(r, 2000));
-          if (await isSurveyOpen(port, target => writeStatus({ url: target.url }))) {
+          if (await isSurveyOpen(port, target => writeStatus({ fsm_state: fsm.currentState, url: target.url }))) {
             log("Survey successfully loaded into active tab!");
             break;
           }
         }
       } else {
         log(`Dashboard launch result: ${launchRes?.reason || "none"}. Waiting 15s before re-checking...`);
-        writeStatus({ last_action: `survey not launched: ${launchRes?.reason || "none"}` });
+        writeStatus({ fsm_state: fsm.currentState, last_action: `survey not launched: ${launchRes?.reason || "none"}` });
         await new Promise((r) => setTimeout(r, 15000));
       }
     } catch (err) {
       log(`Error launching survey: ${err.message}`);
-      writeStatus({ state: "error", last_action: `launch error: ${err.message}` });
+      writeStatus({ fsm_state: fsm.currentState, state: "error", last_action: `launch error: ${err.message}` });
       await new Promise((r) => setTimeout(r, 10000));
     }
   }

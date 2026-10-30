@@ -1047,6 +1047,12 @@ function evaluateControlsLegacy(harvested, persona = MEI_LIN_CHEN_PERSONA) {
       } else if (dobQ && /day/i.test(textControl.label || "")) {
         textValue = String(persona.date_of_birth?.day || 10).padStart(2, "0");
         reason = "Matched birth day demographic";
+      } else if (/\b(earn.*(?:year|approx)|household.*earn|annual.*income|household.*income|income.*household)\b/i.test(qLower)) {
+        textValue = "135000";
+        reason = "Matched household income demographic: 135000";
+      } else if (/\b(personal.*income|your.*income|individual.*income)\b/i.test(qLower)) {
+        textValue = "85000";
+        reason = "Matched personal income demographic: 85000";
       } else if (/\b(zip|postal\s*code)\b/i.test(qLower)) {
         textValue = persona.location?.zip || "43065";
         reason = "Matched ZIP code demographic";

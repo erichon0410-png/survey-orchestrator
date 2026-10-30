@@ -130,8 +130,21 @@ export function createViewerServer({
         });
       }
       // /wd is the public proxy prefix, not a native geckodriver route.
-      const response = await webdriver(`/session/${encodeURIComponent(sessionId)}/screenshot`);
-      const payload = decodeResponse(response);
+      let response = await webdriver(`/session/${encodeURIComponent(sessionId)}/screenshot`);
+      let payload = decodeResponse(response);
+      if (payload.value?.error === 'no such window' || payload.value?.message?.includes('discarded')) {
+        const handlesResp = await webdriver(`/session/${encodeURIComponent(sessionId)}/window/handles`);
+        const handles = decodeResponse(handlesResp).value;
+        if (Array.isArray(handles) && handles.length > 0) {
+          const targetHandle = handles[handles.length - 1];
+          await webdriver(`/session/${encodeURIComponent(sessionId)}/window`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ handle: targetHandle }),
+          });
+          response = await webdriver(`/session/${encodeURIComponent(sessionId)}/screenshot`);
+          payload = decodeResponse(response);
+        }
+      }
       if (payload.value?.error === 'invalid session id') {
         sessionId = null;
         continue;
@@ -169,6 +182,23 @@ export function createViewerServer({
         res.end(JSON.stringify(current));
         return;
       }
+      if (req.method === 'POST' && path === '/wd/current-session') {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (typeof parsed?.sessionId === 'string' && parsed.sessionId) {
+            sessionId = parsed.sessionId;
+          }
+        } catch {}
+        const current = await serialized(() => sessionId ? {
+          sessionId,
+          webSocketUrl: `ws://${req.headers.host}/wd/session/${encodeURIComponent(sessionId)}`,
+        } : { sessionId: null });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(current));
+        return;
+      }
       if (path.startsWith('/wd/')) {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
@@ -181,6 +211,10 @@ export function createViewerServer({
             const value = decodeResponse(upstream).value;
             if (req.method === 'POST' && path === '/wd/session' && upstream.status === 200 && value?.sessionId) {
               sessionId = value.sessionId;
+            }
+            const sessionMatch = path.match(/^\/wd\/session\/([^/]+)/);
+            if (sessionMatch && upstream.status === 200 && value?.error !== 'invalid session id') {
+              sessionId = decodeURIComponent(sessionMatch[1]);
             }
             const deleted = path.match(/^\/wd\/session\/([^/]+)$/);
             if (req.method === 'DELETE' && deleted && decodeURIComponent(deleted[1]) === sessionId
