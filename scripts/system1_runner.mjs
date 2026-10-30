@@ -836,6 +836,7 @@ async function runFastPath(client, options = {}) {
   }
 
   if (nextButton && options.allowSubmit !== false) {
+    resetNextGuard();
     if (schedule.preSubmitDwellMs > 0) {
       await sleepFn(schedule.preSubmitDwellMs);
       totalPacedMs += schedule.preSubmitDwellMs;

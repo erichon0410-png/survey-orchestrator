@@ -588,46 +588,52 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
       // 2. Execute fast-path on active questionnaire with post-action verification
       try {
-        const perception = await withBidiSession(port, {}, async (client, context) =>
-          perceiveActivePage(client, context));
-        if (perception.harvest.controls.length === 0) {
-          const ladder = await executeFallbackLadder({
-            harvestResult: perception.harvest,
-            settledCheck: perception.settlement,
-            visionAvailable: getLoopConfig().visionAvailable && shouldUseVision({
-              noPlan: true, repeated: repeatSignatureCount > 0,
-              visionAttemptsForSignature: visionAttemptsForCurrentPage,
-            }),
-            visionGrounder: async () => groundPage(client, context, { harvested: perception.harvest }),
-          });
-          log(`Perception fallback rung: ${ladder.rung}`, { state: perception.state.category, reason: ladder.reason });
-          if (ladder.rung === "unhandled") {
-            recordFailure(currentSignature, "perception_unhandled", repeatSignatureCount);
-            writeStatus({ last_action: "unhandled page perception" });
-            continue;
-          } else if (ladder.rung === "adaptive_reharvest") {
-            writeStatus({ last_action: "waiting for adaptive page settlement" });
-            if (perception.settlement.reason === "context_lost" || perception.settlement.reason === "deadline_exhausted") {
-              const retry = await perceiveActivePage(client, context);
-              if (retry.settlement.reason === "context_lost" || retry.settlement.reason === "deadline_exhausted") {
-                recordFailure(currentSignature, "settlement_exhausted", repeatSignatureCount);
-                continue;
+        let perceptionRungHandled = false;
+        await withBidiSession(port, {}, async (client, context) => {
+          const perception = await perceiveActivePage(client, context);
+          if (perception.harvest.controls.length === 0) {
+            const ladder = await executeFallbackLadder({
+              harvestResult: perception.harvest,
+              settledCheck: perception.settlement,
+              visionAvailable: getLoopConfig().visionAvailable && shouldUseVision({
+                noPlan: true, repeated: repeatSignatureCount > 0,
+                visionAttemptsForSignature: visionAttemptsForCurrentPage,
+              }),
+              visionGrounder: async () => groundPage(client, context, { harvested: perception.harvest }),
+            });
+            log(`Perception fallback rung: ${ladder.rung}`, { state: perception.state.category, reason: ladder.reason });
+            if (ladder.rung === "unhandled") {
+              recordFailure(currentSignature, "perception_unhandled", repeatSignatureCount);
+              writeStatus({ last_action: "unhandled page perception" });
+              perceptionRungHandled = true;
+              return;
+            } else if (ladder.rung === "adaptive_reharvest") {
+              writeStatus({ last_action: "waiting for adaptive page settlement" });
+              if (perception.settlement.reason === "context_lost" || perception.settlement.reason === "deadline_exhausted") {
+                const retry = await perceiveActivePage(client, context);
+                if (retry.settlement.reason === "context_lost" || retry.settlement.reason === "deadline_exhausted") {
+                  recordFailure(currentSignature, "settlement_exhausted", repeatSignatureCount);
+                }
               }
+              perceptionRungHandled = true;
+              return;
+            } else if (ladder.rung === "vision") {
+              const grounding = ladder.grounding;
+              const viewport = await client.evaluate("({ width: innerWidth, height: innerHeight })", context).catch(() => null);
+              if (grounding?.coordinate && viewport?.width && viewport?.height) {
+                const [nx, ny] = grounding.coordinate;
+                await client.evaluate(`(() => { const el = document.elementFromPoint(${Math.round(nx * viewport.width)}, ${Math.round(ny * viewport.height)}); if (el && typeof el.click === 'function') { el.click(); return true; } return false; })()`, context);
+                visionAttemptsForCurrentPage++;
+                perceptionRungHandled = true;
+                return;
+              }
+              recordFailure(currentSignature, "vision_coordinate_failed", visionAttemptsForCurrentPage);
+              perceptionRungHandled = true;
+              return;
             }
-            continue;
-          } else if (ladder.rung === "vision") {
-            const grounding = ladder.grounding;
-            const viewport = await client.evaluate("({ width: innerWidth, height: innerHeight })", context).catch(() => null);
-            if (grounding?.coordinate && viewport?.width && viewport?.height) {
-              const [nx, ny] = grounding.coordinate;
-              await client.evaluate(`(() => { const el = document.elementFromPoint(${Math.round(nx * viewport.width)}, ${Math.round(ny * viewport.height)}); if (el && typeof el.click === 'function') { el.click(); return true; } return false; })()`, context);
-              visionAttemptsForCurrentPage++;
-              continue;
-            }
-            recordFailure(currentSignature, "vision_coordinate_failed", visionAttemptsForCurrentPage);
-            continue;
           }
-        }
+        });
+        if (perceptionRungHandled) continue;
         const fastRes = await tryExecuteFastPath(port, {
           target: surveyTarget,
           useNeuralLaya: true,
