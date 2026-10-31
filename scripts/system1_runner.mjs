@@ -115,8 +115,8 @@ export async function guardNextClick(bidi, { strict = false, context } = {}) {
   if (scan.sig !== nextTracker.sig) { nextTracker.sig = scan.sig; nextTracker.clicks = 0; }
   const flagged = (scan.errors?.length || 0) + (scan.unansweredRadio?.length || 0) + (scan.emptyRequired?.length || 0) > 0 || !!scan.textHit;
   const missing = (scan.unansweredRadio?.length || 0) + (scan.emptyRequired?.length || 0) > 0;
-  if ((prior >= 1 && flagged) || (strict && missing)) {
-    console.log(`[fastpath] NOT clicking Next: page unchanged/unanswered. errors=${JSON.stringify(scan.errors)} unansweredRadio=${JSON.stringify(scan.unansweredRadio)} emptyRequired=${JSON.stringify(scan.emptyRequired)}`);
+  if ((prior >= 1 && flagged) || (strict && (missing || flagged))) {
+    console.log(`[fastpath] NOT clicking Next: page unchanged/unanswered. errors=${JSON.stringify(scan.errors)} unansweredRadio=${JSON.stringify(scan.unansweredRadio)} emptyRequired=${JSON.stringify(scan.emptyRequired)} hit=${scan.textHit}`);
     return { allow: false, reason: "validation_unanswered", scan };
   }
   if (prior >= MAX_BLIND_NEXT) {
@@ -235,7 +235,12 @@ const _persistentClients = new Map();
 /** Get or create the persistent BiDi client for a port. */
 export async function getPersistentBidi(port, options = {}) {
   let bidi = _persistentClients.get(port);
-  if (!bidi) {
+  const isDisconnected = bidi && (bidi._connected === false || (bidi._ws && bidi._ws.readyState > 1));
+  if (!bidi || isDisconnected) {
+    if (bidi) {
+      try { await bidi.close(); } catch {}
+      _persistentClients.delete(port);
+    }
     bidi = await connectBidi(port, { ...options, persistent: true });
     _persistentClients.set(port, bidi);
   }

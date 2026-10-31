@@ -25,14 +25,17 @@ let currentUrl;
 async function poll() {
   try {
     const response = await fetch('/screenshot?t=' + Date.now(), { cache: 'no-store' });
-    if (!response.ok) throw new Error('Browser starting or unavailable');
-    const nextUrl = URL.createObjectURL(await response.blob());
-    image.src = nextUrl;
-    if (currentUrl) URL.revokeObjectURL(currentUrl);
-    currentUrl = nextUrl;
-    status.textContent = '';
+    if (response.ok) {
+      const nextUrl = URL.createObjectURL(await response.blob());
+      image.src = nextUrl;
+      if (currentUrl) URL.revokeObjectURL(currentUrl);
+      currentUrl = nextUrl;
+      status.textContent = '';
+    } else {
+      status.textContent = 'Updating screenshot…';
+    }
   } catch (error) {
-    status.textContent = error.message + ' — retrying…';
+    status.textContent = 'Updating screenshot…';
   } finally {
     setTimeout(poll, 800);
   }
@@ -171,6 +174,7 @@ export function createViewerServer({
       if (!png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
         throw new Error('WebDriver did not return PNG data');
       }
+      lastGoodPng = png;
       return png;
     }
     throw new Error('WebDriver session expired');
@@ -185,7 +189,20 @@ export function createViewerServer({
           res.end('Method not allowed');
           return;
         }
-        let body = path === '/' ? HTML : await serialized(capture);
+        let body;
+        if (path === '/') {
+          body = HTML;
+        } else {
+          try {
+            body = await serialized(capture);
+          } catch (captureErr) {
+            if (lastGoodPng) {
+              body = lastGoodPng;
+            } else {
+              throw captureErr;
+            }
+          }
+        }
         res.writeHead(200, { 'Content-Type': path === '/' ? 'text/html; charset=utf-8' : 'image/png', 'Cache-Control': 'no-store' });
         res.end(body);
         return;

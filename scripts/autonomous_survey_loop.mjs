@@ -6,11 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createLayaStatus } from "./laya_status.mjs";
-
-process.on("unhandledRejection", (err) => console.error("[unhandledRejection]", err));
-process.on("uncaughtException", (err) => console.error("[uncaughtException]", err));
-
-import { tryExecuteFastPath, selectSurveyTarget, withBidiSession, isPortalDomain } from "./system1_runner.mjs";
+import { tryExecuteFastPath, selectSurveyTarget, withBidiSession, isPortalDomain, guardNextClick } from "./system1_runner.mjs";
 import { autoLaunchDashboardSurvey } from "./dashboard_launcher.mjs";
 import { detectAndDismissStallModals } from "./auto_fixer.mjs";
 import { harvestControls } from "./harvest_controls.mjs";
@@ -23,6 +19,35 @@ import { readSwagbucksBalance } from "./read_balance.mjs";
 import { shouldUseVision, groundPage } from "./vision_grounder.mjs";
 import { PortalManager } from "./portal_manager.mjs";
 import { SurveyOrchestratorFSM, STATES, EVENTS } from "./orchestrator_fsm.mjs";
+import { reasonPageAction, executePlan } from "./system2_reasoner.mjs";
+
+process.on("unhandledRejection", (err) => console.error("[unhandledRejection]", err));
+process.on("uncaughtException", (err) => console.error("[uncaughtException]", err));
+
+function loadEnv() {
+  if (process.env.OPENROUTER_API_KEY) return;
+  try {
+    const here = path.dirname(new URL(import.meta.url).pathname);
+    const envPaths = [
+      path.join(here, "..", ".env"),
+      path.join(here, ".env"),
+      ".env",
+      "../.env",
+      "/home/erich/workspace/survey-orchestrator/.env"
+    ];
+    for (const ep of envPaths) {
+      if (fs.existsSync(ep)) {
+        const envContent = fs.readFileSync(ep, "utf8");
+        for (const line of envContent.split("\n")) {
+          const match = line.match(/^\s*([A-Za-z_0-9]+)\s*=\s*["']?([^"'\r\n]+)["']?/);
+          if (match && !process.env[match[1]]) process.env[match[1]] = match[2];
+        }
+        if (process.env.OPENROUTER_API_KEY) break;
+      }
+    }
+  } catch {}
+}
+loadEnv();
 
 export async function executeFallbackLadder({ harvestResult, settledCheck, visionAvailable, visionResult, visionGrounder }) {
   const { controls = [], diagnostics = {} } = harvestResult || {};
@@ -52,7 +77,7 @@ export function classifyLoginState({ url = "", title = "", bodyText = "" } = {})
   const hasSurveyMarkers = /your surveys|start survey|prescreener/i.test(`${url} ${body}`);
   const hasGoogle = /continue with google/i.test(bodyText);
   console.error(`[classify] hasGoogle=${hasGoogle} hasSurveyMarkers=${hasSurveyMarkers} bodyLen=${body.length} snippet="${bodyText.slice(0,200)}"`);
-  if (hasGoogle && !hasSurveyMarkers) return "login_wall";
+  if ((hasGoogle || /\/login(?:\/|$|\?)/i.test(url) || /log back in/i.test(body)) && !hasSurveyMarkers) return "login_wall";
   try {
     const u = new URL(url);
     if (!/(^|\.)swagbucks\.com$/i.test(u.hostname) && !/(^|\.)surveyjunkie\.com$/i.test(u.hostname)) {
@@ -86,9 +111,9 @@ function writeLoginRequiredMarker(port, reason) {
 export async function ensureLoggedIn(port) {
   return withBidiSession(port, { allowBlank: true }, async (client, context) => {
     const currentUrl = await client.evaluate("window.location.href", context).catch(() => "");
-    if (!currentUrl || currentUrl === "about:blank") {
-      await client.navigate("https://www.swagbucks.com/", context);
-      await new Promise(resolve => setTimeout(resolve, 5000));
+    if (!currentUrl || currentUrl === "about:blank" || currentUrl.startsWith("data:") || currentUrl.includes("/g/paid-surveys")) {
+      await client.navigate("https://www.swagbucks.com/p/login", context);
+      await new Promise(resolve => setTimeout(resolve, 4000));
     } else if (!isPortalDomain(currentUrl)) {
       return { loggedIn: true };
     }
@@ -108,17 +133,38 @@ export async function ensureLoggedIn(port) {
       if (r.width === 0 && r.height === 0) return null;
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     })()`, context).catch(() => null);
-    if (!checkbox) return { loggedIn: false, reason: "terms_checkbox_not_found" };
-    await client.click(checkbox.x, checkbox.y, context);
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    if (checkbox) {
+      await client.click(checkbox.x, checkbox.y, context);
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
 
-    const google = await client.evaluate(`(() => {
+    let google = await client.evaluate(`(() => {
       const candidates = Array.from(document.querySelectorAll('button, a, [role="button"]'));
       const el = candidates.find(node => /continue with google/i.test(node.textContent || ''));
       if (!el) return null;
       const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return null;
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     })()`, context).catch(() => null);
+
+    if (!google) {
+      await client.evaluate(`(() => {
+        const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+        const btn = btns.find(b => /^cancel$/i.test((b.textContent || '').trim()));
+        if (btn) btn.click();
+      })()`, context).catch(() => null);
+      await new Promise(resolve => setTimeout(resolve, 800));
+
+      google = await client.evaluate(`(() => {
+        const candidates = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+        const el = candidates.find(node => /continue with google/i.test(node.textContent || ''));
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return null;
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`, context).catch(() => null);
+    }
+
     if (!google) return { loggedIn: false, reason: "google_button_not_found" };
     await client.click(google.x, google.y, context);
 
@@ -128,7 +174,7 @@ export async function ensureLoggedIn(port) {
       const googleTab = targets.find(t => t.url && t.url.includes("accounts.google.com"));
       if (googleTab) {
         const coords = await client.evaluate(`(() => {
-          const btn = Array.from(document.querySelectorAll('button, [role="button"], li')).find(el => /@gmail\\.com/i.test(el.innerText || ''));
+          const btn = Array.from(document.querySelectorAll('button, [role="button"], li')).find(el => /@gmail\\.com|erichong0410/i.test(el.innerText || el.textContent || ''));
           if (!btn) return null;
           const r = btn.getBoundingClientRect();
           return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
@@ -459,6 +505,8 @@ async function handleInterstitialIfAny(port) {
        ((c.role === "button" || c.tag === "button") && !c.isSubmitOrNext))
     );
     if (actionable.length === 0) {
+      const ig = await guardNextClick(client, { context, strict: true });
+      if (!ig.allow) return false;
       log(`Clicking interstitial notice page button: "${h.nextButton.label || 'Next'}"`);
       await new Promise((r) => setTimeout(r, 2000));
       await stealthClick(client, h.nextButton, { context, isIframe: meta.isIframe });
@@ -658,7 +706,13 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
             questions_answered: questionsAnswered,
             last_action: fastRes.action || `answered question: ${fastRes.decision?.type || "clicked option"}`,
           });
-          repeatSignatureCount = 0;
+          const sigAfter = await getPageSignature(port);
+          if (sigAfter === currentSignature) {
+            repeatSignatureCount++;
+            log(`Fastpath did not advance page. repeatSignatureCount=${repeatSignatureCount}`);
+          } else {
+            repeatSignatureCount = 0;
+          }
           log(`Handled question ${questionsAnswered}: "${fastRes.optionClicked || fastRes.decision?.type}" (paced ${fastRes.pacedMs}ms)`);
 
           const bounce = postAction && detectProviderBounce({
@@ -747,8 +801,53 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
         if (shouldUseVision(visionState)) {
           visionAttemptsForCurrentPage++;
-          log(`Escalating to vision grounder (noPlan=${noPlan}, repeated=${repeated})...`);
+          log(`Escalating to System 2 reasoner (noPlan=${noPlan}, repeated=${repeated})...`);
 
+          // Priority 1: Multimodal VLM System 2 Reasoning
+          if (process.env.OPENROUTER_API_KEY) {
+            try {
+              const vlmExecution = await withBidiSession(port, {}, async (client, context) => {
+                const screenshotBase64 = await client.screenshot(context).catch(() => null);
+                if (!screenshotBase64) return null;
+                const screenshotBuf = Buffer.from(screenshotBase64, "base64");
+                const harvested = await harvestControls(client, { context }).catch(() => ({ controls: [] }));
+                const pageText = await client.evaluate('document.body ? document.body.innerText : ""', context).catch(() => "");
+                const currentUrl = await client.evaluate('window.location.href', context).catch(() => "");
+
+                const plan = await reasonPageAction({
+                  screenshot: screenshotBuf,
+                  harvested,
+                  pageText,
+                  url: currentUrl,
+                  apiKey: process.env.OPENROUTER_API_KEY,
+                });
+
+                if (plan && Array.isArray(plan.actions) && plan.actions.length > 0) {
+                  const execResult = await executePlan(client, context, plan);
+                  return { plan, execResult };
+                }
+                return null;
+              });
+
+              if (vlmExecution?.execResult?.success) {
+                log(`[system2] Successfully executed plan: ${vlmExecution.plan.understanding}`);
+                questionsAnswered++;
+                writeStatus({
+                  fsm_state: fsm.currentState,
+                  questions_answered: questionsAnswered,
+                  last_action: `system2: ${vlmExecution.plan.understanding}`,
+                });
+                visionAttemptsForCurrentPage = 0;
+                repeatSignatureCount = 0;
+                await new Promise((r) => setTimeout(r, 2000));
+                continue;
+              }
+            } catch (vlmErr) {
+              log(`[system2] VLM reasoning error: ${vlmErr.message || vlmErr}`);
+            }
+          }
+
+          // Priority 2: Coordinate-based grounding (Vocaela or DOM fallback)
           // Build a smart instruction: prioritize form fields over Continue
           const visionInstruction = buildVisionInstruction(fastRes, currentSignature);
           log(`[vision] Instruction: "${visionInstruction}"`);

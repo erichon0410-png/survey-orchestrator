@@ -126,6 +126,9 @@ async function fixture(t, overrides = {}) {
       assert.equal(screenshot.toString(), 'offline screenshot');
       return { action: 'click', coordinate: [0.25, 0.5] };
     },
+    reasonPageAction: async () => null,
+    executePlan: async () => ({ success: false }),
+    guardNextClick: async () => ({ allow: true }),
     readSwagbucksBalance: async () => ({ raw: 5000 }),
     autoLaunchDashboardSurvey: () => { throw new Error('Unexpected dashboard launch'); },
     isDashboardPage: () => true,
