@@ -1,0 +1,91 @@
+DOC-ONLY   scripts/autostart_fleet.sh                       doc=1                            AGENTS.md
+DOC-ONLY   scripts/fleet_watcher.mjs                        doc=1                            docs/superpowers/plans/2026-09-11-fleet-live-observability.md
+DOC-ONLY   scripts/start_vision_server.sh                   doc=2                            HANDOFF.md, docs/superpowers/plans/2026-10-15-vision-assisted-forms.md
+LIVE       docker/viewer_server.mjs                         code=2 config=2 test=3           docker/Dockerfile.camoufox, docker/Dockerfile.camoufox, docker/s6-rc.d/svc-viewer/run, docker/s6-rc.d/svc-viewer/run
+LIVE       fleet.ps1                                        code=28 config=2 doc=12 external=15 test=23 docker/auto_login.mjs, docker/auto_login.mjs, dsh/.agent-presets/survey-agent/agent.cordis.yml, dsh/plugins/dsh-survey-orchestrator/lib/index.js
+LIVE       fleet.sh                                         code=28 config=2 doc=12 external=15 test=23 docker/auto_login.mjs, docker/auto_login.mjs, dsh/.agent-presets/survey-agent/agent.cordis.yml, dsh/plugins/dsh-survey-orchestrator/lib/index.js
+LIVE       scripts/adaptive_harvest.mjs                     code=1 doc=1 test=1              scripts/autonomous_survey_loop.mjs
+LIVE       scripts/auto_fixer.mjs                           code=3 doc=4 test=5              scripts/autonomous_survey_loop.mjs, scripts/fleet_supervisor.mjs, scripts/stop_fleet.mjs
+LIVE       scripts/autonomous_survey_loop.mjs               code=3 doc=7 external=2 test=8   scripts/fleet_supervisor.mjs, scripts/start_presence_surveys.mjs, scripts/stop_fleet.mjs, tank-imports/hermes-survey-skills/profiles/main/skills/.archive/survey-vision-perception/SKILL.md
+LIVE       scripts/bidi_control.mjs                         code=7 doc=3 external=2 test=12  scripts/auto_fixer.mjs, scripts/cdp_readonly.mjs, scripts/harvest_controls.mjs, scripts/mouse_helper.mjs
+LIVE       scripts/bsk_relay.mjs                            code=4                           scripts/setup_bsk_bridge.sh, scripts/start_presence_surveys.mjs, scripts/start_supervisor.sh, scripts/stop_fleet.mjs
+LIVE       scripts/build_earnings_graph.mjs                 code=1 test=1                    scripts/earnings_sync.mjs
+LIVE       scripts/cdp_control.mjs                          code=1 doc=10 external=4 test=2  dsh/.agent-presets/survey-agent/skills/survey-cdp/SKILL.md, skills/survey-fleet-agent/scripts/agent_control.mjs, tank-imports/hermes-survey-skills/profiles/main/skills/survey-fleet-agent/scripts/agent_control.mjs, tank-imports/hermes-survey-skills/profiles/surveybot/skills/devops/survey-loop-ops/SKILL.md
+LIVE       scripts/cdp_readonly.mjs                         code=12 doc=2 test=8             debug_nav.mjs, scripts/auto_fixer.mjs, scripts/autonomous_survey_loop.mjs, scripts/cdp_control.mjs
+LIVE       scripts/chart_png.mjs                            code=1 test=2                    scripts/build_earnings_graph.mjs
+LIVE       scripts/cleanup_screenshots.mjs                  code=1 config=1 test=1           package.json, scripts/fleet_supervisor.mjs
+LIVE       scripts/control_answers.mjs                      code=3                           scripts/system1_decision.mjs, scripts/system1_runner.mjs, scripts/typed_control_runner.mjs
+LIVE       scripts/control_metadata.mjs                     code=1                           scripts/harvest_controls.mjs
+LIVE       scripts/dashboard_launcher.mjs                   code=3 doc=2 test=3              scripts/autonomous_survey_loop.mjs, scripts/portal_manager.mjs, scripts/survey_driver.mjs
+LIVE       scripts/deploy_fleet.mjs                         doc=6 external=1 test=1          tank-imports/hermes-survey-skills/profiles/main/skills/.archive/survey-vision-perception/SKILL.md
+LIVE       scripts/driver_kill.mjs                          code=1 test=1                    scripts/fleet_supervisor.mjs
+LIVE       scripts/earnings_derive.mjs                      code=1 test=1                    scripts/build_earnings_graph.mjs
+LIVE       scripts/earnings_ledger.mjs                      code=5 doc=1 test=4              scripts/build_earnings_graph.mjs, scripts/earnings_derive.mjs, scripts/earnings_sync.mjs, scripts/monitor_3h.mjs
+LIVE       scripts/earnings_sync.mjs                        code=2 doc=1 test=3              scripts/fleet_supervisor.mjs, scripts/reset_target_markers.sh
+LIVE       scripts/ensure_fleet_navigation.mjs              code=2 test=1                    fleet.sh, scripts/autostart_fleet.sh
+LIVE       scripts/fleet_events.mjs                         code=5 doc=3 test=2              scripts/fleet_supervisor.mjs, scripts/fleet_watch.mjs, scripts/hermes_fleet_reporter.mjs, scripts/observability_hub.mjs
+LIVE       scripts/fleet_status.mjs                         config=1 doc=4 test=3            package.json
+LIVE       scripts/fleet_supervisor.mjs                     code=6 doc=9 external=1 test=12  dsh/plugins/dsh-survey-orchestrator/lib/orchestrator.js, fleet.sh, scripts/fleet_status.mjs, scripts/start_supervisor.sh
+LIVE       scripts/fleet_watch.mjs                          code=1 doc=2 test=1              scripts/fleet_watcher.mjs
+LIVE       scripts/frame_traversal.mjs                      code=2 doc=1 test=1              scripts/autonomous_survey_loop.mjs, scripts/system1_runner.mjs
+LIVE       scripts/harvest_controls.mjs                     code=4 doc=7 external=2 test=7   scripts/autonomous_survey_loop.mjs, scripts/system1_runner.mjs, scripts/typed_control_runner.mjs, scripts/vision_grounder.mjs
+LIVE       scripts/hermes_digest.mjs                        code=1 doc=1 test=1              scripts/hermes_fleet_reporter.mjs
+LIVE       scripts/hermes_fleet_reporter.mjs                code=1 config=1 doc=2 external=2 test=3 package.json, scripts/setup_hermes_fleet.mjs, tank-imports/hermes-survey-skills/backups/cleanup-20261103/surveybot/SOUL.md, tank-imports/hermes-surveybot-profile/SOUL.md
+LIVE       scripts/human_pacer.mjs                          code=1 doc=3 test=1              scripts/system1_runner.mjs
+LIVE       scripts/laya_status.mjs                          code=1 test=1                    scripts/autonomous_survey_loop.mjs
+LIVE       scripts/monitor_3h.mjs                           code=1                           scripts/stop_fleet.mjs
+LIVE       scripts/morning_trigger.sh                       code=1 doc=2                     scripts/reset_target_markers.sh
+LIVE       scripts/observability_hub.mjs                    code=3 doc=1 test=3              scripts/fleet_supervisor.mjs, scripts/fleet_watch.mjs, scripts/survey_driver.mjs
+LIVE       scripts/orchestrator_fsm.mjs                     code=1 doc=1 test=4              scripts/autonomous_survey_loop.mjs
+LIVE       scripts/page_state_classifier.mjs                code=3 doc=2 test=3              scripts/autonomous_survey_loop.mjs, scripts/survey_page_state.mjs, scripts/system1_runner.mjs
+LIVE       scripts/platform_lock.mjs                        code=3 doc=1 external=1 test=2   scripts/dashboard_launcher.mjs, scripts/survey_driver.mjs, scripts/system1_runner.mjs, tank-imports/hermes-survey-skills/profiles/main/skills/devops/survey-fix-deploy-verify/SKILL.md
+LIVE       scripts/playwright_driver.mjs                    external=1                       dsh/plugins/dsh-survey-orchestrator/lib/orchestrator.js
+LIVE       scripts/portal_manager.mjs                       code=1 doc=1 test=4              scripts/autonomous_survey_loop.mjs
+LIVE       scripts/probe_all.mjs                            code=1                           fleet.sh
+LIVE       scripts/read_balance.mjs                         code=1 test=2                    scripts/autonomous_survey_loop.mjs
+LIVE       scripts/reset_target_markers.sh                  code=1                           scripts/morning_trigger.sh
+LIVE       scripts/setup_bsk_bridge.sh                      code=1                           scripts/start_supervisor.sh
+LIVE       scripts/setup_hermes_fleet.mjs                   config=1 doc=2 test=1            package.json
+LIVE       scripts/start_presence_surveys.mjs               code=1 test=1                    scripts/stop_fleet.mjs
+LIVE       scripts/start_supervisor.sh                      code=2 config=1 doc=1 external=3 dsh/plugins/dsh-survey-orchestrator/lib/orchestrator.js, package.json, scripts/autostart_fleet.sh, scripts/morning_trigger.sh
+LIVE       scripts/stealth_mouse.mjs                        code=7 doc=8 test=8              scripts/autonomous_survey_loop.mjs, scripts/cdp_control.mjs, scripts/dashboard_launcher.mjs, scripts/patch_container_stealth.mjs
+LIVE       scripts/stop_fleet.mjs                           config=1 doc=3 external=1 test=1 package.json, tank-imports/hermes-survey-skills/profiles/main/skills/.archive/survey-vision-perception/SKILL.md
+LIVE       scripts/stop_supervisor.sh                       code=1 external=2                scripts/morning_trigger.sh, tank-imports/hermes-survey-skills/backups/cleanup-20261103/surveybot/SOUL.md, tank-imports/hermes-surveybot-profile/SOUL.md
+LIVE       scripts/survey_driver.mjs                        code=8 doc=9 external=1 test=20  dsh/plugins/dsh-survey-orchestrator/lib/orchestrator.js, fleet.sh, scripts/auto_fixer.mjs, scripts/deploy_fleet.mjs
+LIVE       scripts/survey_page_state.mjs                    code=2 doc=2                     scripts/dashboard_launcher.mjs, scripts/harvest_controls.mjs
+LIVE       scripts/system1_decision.mjs                     code=2 doc=3 external=1 test=3   scripts/system1_runner.mjs, scripts/system2_reasoner.mjs, tank-imports/hermes-survey-skills/profiles/surveybot/skills/devops/survey-loop-ops/SKILL.md
+LIVE       scripts/system1_runner.mjs                       code=12 doc=12 external=4 test=15 scripts/auto_fixer.mjs, scripts/autonomous_survey_loop.mjs, scripts/close_flash.mjs, scripts/dashboard_launcher.mjs
+LIVE       scripts/system2_reasoner.mjs                     code=1 test=1                    scripts/autonomous_survey_loop.mjs
+LIVE       scripts/typed_control_runner.mjs                 code=1 doc=1 test=1              scripts/system1_runner.mjs
+LIVE       scripts/vision_grounder.mjs                      code=1 doc=5 external=1 test=7   scripts/autonomous_survey_loop.mjs, tank-imports/hermes-survey-skills/profiles/main/skills/.archive/survey-vision-perception/SKILL.md
+LIVE       skills/survey-fleet-agent/scripts/agent_control.mjs code=1 doc=1 external=7 test=1   skills/survey-fleet-agent/SKILL.md, tank-imports/hermes-survey-skills/backups/cleanup-20261103/surveybot/SOUL.md, tank-imports/hermes-survey-skills/profiles/main/skills/survey-fleet-agent/SKILL.md, tank-imports/hermes-survey-skills/profiles/main/skills/survey-fleet-agent/scripts/agent_control.mjs
+LIVE       survey_orchestrator/cli.py                       code=3 config=1 external=7 test=1 pyproject.toml, scripts/monitor_3h.mjs, scripts/snap.mjs, survey_orchestrator/__main__.py
+LIVE       survey_orchestrator/config.py                    code=18 config=7 doc=7 external=20 test=9 compose.deployed.yaml, deployments/camoufox-switch/compose.yaml, docker-compose.yml, docker/Dockerfile.camoufox
+LIVE       survey_orchestrator/executor.py                  external=6                       tank-imports/hermes-survey-skills/profiles/admissions/skills/devops/survey-orchestration/SKILL.md, tank-imports/hermes-survey-skills/profiles/admissions/skills/devops/survey-orchestration/references/setup-patterns.md, tank-imports/hermes-survey-skills/profiles/inbox-tracker/skills/devops/survey-orchestration/SKILL.md, tank-imports/hermes-survey-skills/profiles/inbox-tracker/skills/devops/survey-orchestration/references/setup-patterns.md
+LIVE       survey_orchestrator/models.py                    code=9 doc=7 external=9 test=1   scripts/start_vision_server.sh, scripts/survey_agent.patch.yml, scripts/survey_driver.mjs, scripts/system2_reasoner.mjs
+LIVE       survey_orchestrator/orchestrator.py              code=12 config=3 doc=18 external=22 test=9 compose.deployed.yaml, docker-compose.yml, dsh/.agent-presets/survey-agent/skills/survey-cdp/SKILL.md, dsh/plugins/dsh-survey-orchestrator/README.md
+LIVE       survey_orchestrator/workers.py                   code=5 doc=16 external=6         scripts/cdp_control.mjs, scripts/cdp_readonly.mjs, scripts/close_targets.mjs, survey_orchestrator/executor.py
+ORPHAN     debug_nav.mjs                                                                     
+ORPHAN     docker/auto_login.mjs                                                             
+ORPHAN     scripts/check_cookies.mjs                                                         
+ORPHAN     scripts/check_tabs.mjs                                                            
+ORPHAN     scripts/close_flash.mjs                                                           
+ORPHAN     scripts/close_targets.mjs                                                         
+ORPHAN     scripts/diag_vision.mjs                                                           
+ORPHAN     scripts/llama_proxy.py                                                            
+ORPHAN     scripts/navigate_tab.mjs                                                          
+ORPHAN     scripts/probe_port.mjs                                                            
+ORPHAN     scripts/rag_client.py                                                             
+ORPHAN     scripts/snap.mjs                                                                  
+ORPHAN     scripts/sync_session.mjs                                                          
+ORPHAN     scripts/test_focus_type.mjs                                                       
+TEST-ONLY  scripts/mouse_helper.mjs                         doc=1 test=2                     docs/superpowers/plans/2026-09-15-trusted-cdp-mouse-clicks.md, tests/test_mouse_helper.mjs, tests/test_utils_bidi.mjs
+TEST-ONLY  scripts/patch_container_stealth.mjs              doc=4 test=1                     docs/superpowers/plans/2026-09-22-visual-stealth-cursor.md, docs/superpowers/plans/2026-09-23-ultrafast-system1-kinematics.md, docs/superpowers/plans/2026-10-08-camoufox-switch.md
+TEST-ONLY  scripts/profile_migrate.mjs                      doc=1 test=2                     docs/superpowers/plans/2026-10-08-camoufox-switch.md, tests/test_profile_migrate.mjs, tests/test_profile_migrate_cli.mjs
+
+==== REACHABILITY
+roots: docker/viewer_server.mjs, fleet.ps1, fleet.sh, scripts/autonomous_survey_loop.mjs, scripts/bidi_control.mjs, scripts/cdp_control.mjs, scripts/cleanup_screenshots.mjs, scripts/deploy_fleet.mjs, scripts/ensure_fleet_navigation.mjs, scripts/fleet_status.mjs, scripts/fleet_supervisor.mjs, scripts/harvest_controls.mjs, scripts/hermes_fleet_reporter.mjs, scripts/platform_lock.mjs, scripts/playwright_driver.mjs, scripts/probe_all.mjs, scripts/setup_hermes_fleet.mjs, scripts/start_supervisor.sh, scripts/stop_fleet.mjs, scripts/stop_supervisor.sh, scripts/survey_driver.mjs, scripts/system1_decision.mjs, scripts/system1_runner.mjs, scripts/vision_grounder.mjs, skills/survey-fleet-agent/scripts/agent_control.mjs, survey_orchestrator/cli.py, survey_orchestrator/config.py, survey_orchestrator/executor.py, survey_orchestrator/models.py, survey_orchestrator/orchestrator.py, survey_orchestrator/workers.py
+LIVE-by-name but UNREACHABLE from any entry point:
+   scripts/fleet_watch.mjs                          called only by: scripts/fleet_watcher.mjs
+   scripts/morning_trigger.sh                       called only by: scripts/reset_target_markers.sh
+   scripts/reset_target_markers.sh                  called only by: scripts/morning_trigger.sh
