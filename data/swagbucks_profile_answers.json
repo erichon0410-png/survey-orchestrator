@@ -1,0 +1,212 @@
+[
+  {
+    "category": "TV & Music",
+    "question": "What TV channels do you watch often?",
+    "answers": ["NBC", "CBS"],
+    "recorded_at": "2026-10-31T19:01:40-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "TV & Music",
+    "question": "Which of the following streaming video services do you use? (select all that apply)",
+    "answers": ["Netflix", "Amazon Prime Video"],
+    "recorded_at": "2026-10-31T19:05:39-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "TV & Music",
+    "question": "Which of the following music streaming services do you regularly listen to?",
+    "answers": ["Spotify"],
+    "recorded_at": "2026-10-31T19:07:09-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "TV & Music",
+    "question": "Which of the following music streaming services do you pay for?",
+    "answers": ["Spotify"],
+    "recorded_at": "2026-10-31T19:07:09-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "TV & Music",
+    "question": "How often do you go to the movie theater?",
+    "answers": ["1 time per month"],
+    "recorded_at": "2026-10-31T19:07:09-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "TV & Music",
+    "question": "Which of the following do you currently subscribe to/own? (check all that apply)",
+    "answers": [
+      "Video Streaming Services (Netflix, Hulu, HBO NOW, etc.)",
+      "Smart Phone (e.g., iPhone, Droid, Blackberry, etc.)",
+      "Tablet computer (e.g., iPad, Kindle Fire, Samsung Galaxy, etc.)",
+      "Robot vacuum (Roomba, ILIFE, bObi, etc)",
+      "Paid Music Streaming Services (Spotify Premium, Apple Music, etc.)",
+      "Video game console (Xbox, PlayStation, Nintendo)"
+    ],
+    "recorded_at": "2026-10-31T19:08:04-04:00",
+    "source": "screen_dom_inspection"
+  },
+  {
+    "category": "TV & Music",
+    "question": "On average, how many hours of television do you watch per week?",
+    "answers": ["5 hours or less"],
+    "recorded_at": "2026-10-31T19:10:17-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "TV & Music",
+    "question": "On average, how many hours of radio do you listen to per week?",
+    "answers": ["5 hours or less"],
+    "recorded_at": "2026-10-31T19:10:17-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "TV & Music",
+    "question": "What kinds of movies do you watch when you go to the movie theater?",
+    "answers": ["Action", "Animated"],
+    "recorded_at": "2026-10-31T19:10:17-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Health",
+    "question": "Have you, or someone for whom you provide care, been diagnosed with any of the following dermatology/skin conditions?",
+    "answers": ["Acne", "Baldness/hair loss/alopecia", "Eczema", "Hyperhidrosis"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Health",
+    "question": "Has anyone ELSE IN your household been diagnosed WITH ANY of the following illnesses/conditions?",
+    "answers": ["High Cholesterol", "Hypertension"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Automotive",
+    "question": "Do you own a motorcycle?",
+    "answers": ["No"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Health",
+    "question": "Have you, or someone for whom you provide care, been diagnosed with any of the following diabetes/thyroid/obesity conditions?",
+    "answers": ["Type 1 diabetes"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Finances",
+    "question": "Which of the following STORE BRANDED credit cards do you have? Select all that apply.",
+    "answers": ["JCPenney", "American Eagle", "Macy's"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Finances",
+    "question": "Which of the following ranges includes the approximate value of your investable assets? Investable assets include cash, checking, savings, stocks, bonds, mutual funds, and other liquid investments, but does not include the value of real estate and retirement accounts (401k's/IRA's).",
+    "answers": ["Between $250,000 and $499,999"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Cellular",
+    "question": "Do you use a smart phone?",
+    "answers": ["Business and Personal"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Employment",
+    "question": "Which of the following best describes your current profession?",
+    "answers": ["Physician/doctor"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Gaming/Electronics",
+    "question": "Which of these devices do you regularly use with an internet connection?",
+    "answers": ["Desktop PC", "Regular laptop w/out touch screen", "Smartphone", "Tablet"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Education",
+    "question": "Which of the following best describes your current profession? (education industry check)",
+    "answers": ["I don't work in the education industry"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Food/Beverage",
+    "question": "How often do you eat fast food (any quick service restaurant) in any given week (on average)?",
+    "answers": ["One to three times per week"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Gaming/Electronics",
+    "question": "Which of the following wearable trackers or devices do you use on a regular basis?",
+    "answers": ["Apple AirPods"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Health",
+    "question": "Have you, or someone for whom you provide care, been diagnosed with any of the following medical conditions related to neurological/nervous system disorders (e.g. migraines, MS, stroke)?",
+    "answers": ["Autism", "Migraines", "Multiple sclerosis", "Seizures", "Stroke", "Other Neurological/nervous system disorder"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Work",
+    "question": "Do you, or does anyone in your household, work in any of the following industries?",
+    "answers": ["Computer Hardware", "Engineering"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Other",
+    "question": "Which of the following sports do you watch regularly (at least once a month or more often)?",
+    "answers": ["Football", "Auto Racing"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Health",
+    "question": "Does anyone else in your household suffer from any of the following illnesses/conditions?",
+    "answers": ["None"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Automotive",
+    "question": "Are you the primary decision maker in your household for automotive-related purchases?",
+    "answers": ["I contribute Equally in automotive decisions"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Automotive",
+    "question": "Which of the following do you currently own in your household? (please select all that apply)",
+    "answers": ["Automobile/truck/van"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Travel",
+    "question": "Which international airlines have you flown with during the last 12 months?",
+    "answers": ["Air Canada", "China Airlines"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  },
+  {
+    "category": "Other",
+    "question": "Which of the following services do you utilize on a regular basis (about once a month or more frequently) as a user?",
+    "answers": ["DoorDash"],
+    "recorded_at": "2026-10-31T20:25:00-04:00",
+    "source": "manual_user_input"
+  }
+]

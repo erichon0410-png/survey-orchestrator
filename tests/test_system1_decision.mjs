@@ -407,6 +407,259 @@ console.log("[test] 7. typed dropdowns preserve persona matches and fall back to
   }
 }
 
+console.log("[test] 8. Industry conflict of interest screeners avoid traps");
+{
+  // None of the above trap with conflict fields
+  const conflictRes = decideChoice("Do you or anyone in your household work in any of the following industries?", [
+    "Advertising / Marketing",
+    "Market Research",
+    "Public Relations",
+    "Healthcare",
+    "None of the above",
+  ]);
+  assert.equal(conflictRes?.choice, "None of the above");
+  assert.equal(conflictRes?.index, 4);
+
+  // Yes / No conflict trap
+  const yesNoConflict = decideChoice("Do you or any member of your household work in market research or advertising?", [
+    "Yes",
+    "No",
+  ]);
+  assert.equal(yesNoConflict?.choice, "No");
+  assert.equal(yesNoConflict?.index, 1);
+}
+
+console.log("[test] 9. Unquoted explicit instruction attention checks");
+{
+  const harvestedAttention = {
+    controls: [
+      { role: "radio", label: "Strongly Disagree", isSubmitOrNext: false },
+      { role: "radio", label: "Disagree", isSubmitOrNext: false },
+      { role: "radio", label: "Agree", isSubmitOrNext: false },
+      { role: "radio", label: "Strongly Agree", isSubmitOrNext: false },
+    ],
+    question: "Please select Strongly Agree to confirm you are paying attention to the questions.",
+    nextButton: { role: "button", label: "Next", isSubmitOrNext: true },
+  };
+  const decision = evaluateControls(harvestedAttention);
+  assert.equal(decision.canHandle, true);
+  assert.equal(decision.targetControl.label, "Strongly Agree");
+
+  // Positional instruction
+  const harvestedPos = {
+    controls: [
+      { role: "radio", label: "Red", isSubmitOrNext: false },
+      { role: "radio", label: "Green", isSubmitOrNext: false },
+      { role: "radio", label: "Blue", isSubmitOrNext: false },
+    ],
+    question: "To verify you are reading carefully, please choose the second option.",
+    nextButton: { role: "button", label: "Next", isSubmitOrNext: true },
+  };
+  const posDec = evaluateControls(harvestedPos);
+  assert.equal(posDec.canHandle, true);
+  assert.equal(posDec.targetControl.label, "Green");
+}
+
+console.log("[test] 10. Typed numeric and text fallback handlers");
+{
+  const numGroup = {
+    questionGroupId: "q_num",
+    semanticType: "numeric",
+    title: "Enter the number of items purchased",
+    options: [{ optionId: "input_1", tag: "input", type: "number" }],
+  };
+  const numDec = evaluateControls(numGroup);
+  assert.equal(numDec.canHandle, true);
+  assert.equal(numDec.answer.value, 1);
+
+  const textGroup = {
+    questionGroupId: "q_text",
+    semanticType: "text",
+    title: "Please explain your thoughts on this brand",
+    options: [{ optionId: "input_2", tag: "input", type: "text" }],
+  };
+  const textDec = evaluateControls(textGroup);
+  assert.equal(textDec.canHandle, true);
+  assert.ok(textDec.answer.value.includes("Good quality"));
+
+  // Textarea should correctly require System 2
+  const textareaGroup = {
+    questionGroupId: "q_essay",
+    semanticType: "text",
+    title: "Write an essay about your experience",
+    options: [{ optionId: "input_3", tag: "textarea" }],
+  };
+  const areaDec = evaluateControls(textareaGroup);
+  assert.equal(areaDec.canHandle, false);
+  assert.equal(areaDec.reason, "needs_system2");
+}
+
+console.log("[test] 11. Newly synchronized 20 Swagbucks profile answers match decisions");
+{
+  // Store branded credit cards
+  const cardRes = decideChoice("Which of the following STORE BRANDED credit cards do you have?", [
+    "Target RedCard",
+    "JCPenney",
+    "Walmart Card",
+    "None of the above",
+  ]);
+  assert.equal(cardRes?.choice, "JCPenney");
+
+  // Investable assets
+  const investRes = decideChoice("What is the approximate value of your investable assets?", [
+    "Under $50,000",
+    "$50,000 to $99,999",
+    "$100,000 to $249,999",
+    "Between $250,000 and $499,999",
+    "$500,000+",
+  ]);
+  assert.equal(investRes?.choice, "Between $250,000 and $499,999");
+
+  // Smartphone usage
+  const phoneRes = decideChoice("Do you use a smart phone?", [
+    "Personal only",
+    "Business only",
+    "Business and Personal",
+    "I do not use a smartphone",
+  ]);
+  assert.equal(phoneRes?.choice, "Business and Personal");
+
+  // Internet-connected devices
+  const devRes = decideChoice("Which of these devices do you regularly use with an internet connection?", [
+    "Desktop PC",
+    "Smart TV only",
+    "None of the above",
+  ]);
+  assert.equal(devRes?.choice, "Desktop PC");
+
+  // Wearables
+  const wearRes = decideChoice("Which wearable trackers or devices do you use on a regular basis?", [
+    "Fitbit",
+    "Apple AirPods",
+    "Garmin",
+    "None",
+  ]);
+  assert.equal(wearRes?.choice, "Apple AirPods");
+
+  // Fast food frequency
+  const ffRes = decideChoice("How often do you eat fast food in any given week on average?", [
+    "Never",
+    "One to three times per week",
+    "4 to 6 times per week",
+    "Daily",
+  ]);
+  assert.equal(ffRes?.choice, "One to three times per week");
+
+  // Health: Dermatology
+  const dermRes = decideChoice("Have you been diagnosed with any of the following dermatology/skin conditions?", [
+    "Psoriasis",
+    "Acne",
+    "Rosacea",
+    "None",
+  ]);
+  assert.equal(dermRes?.choice, "Acne");
+
+  // Health: Diabetes
+  const diabRes = decideChoice("Have you been diagnosed with any of the following diabetes conditions?", [
+    "Type 2 diabetes",
+    "Type 1 diabetes",
+    "Gestational diabetes",
+    "None",
+  ]);
+  assert.equal(diabRes?.choice, "Type 1 diabetes");
+
+  // Health: Neurological
+  const neuroRes = decideChoice("Diagnosed with any medical conditions related to neurological/nervous system disorders?", [
+    "Migraines",
+    "Epilepsy",
+    "None",
+  ]);
+  assert.equal(neuroRes?.choice, "Migraines");
+
+  // Health: Household condition
+  const hhIllRes = decideChoice("Has anyone ELSE IN your household been diagnosed WITH ANY of the following illnesses/conditions?", [
+    "Asthma",
+    "High Cholesterol",
+    "Cancer",
+    "None",
+  ]);
+  assert.equal(hhIllRes?.choice, "High Cholesterol");
+
+  // Health: Household other illnesses (None)
+  const hhNoneRes = decideChoice("Does anyone else in your household suffer from any of the following illnesses/conditions?", [
+    "Chronic Bronchitis",
+    "Crohn's Disease",
+    "None",
+  ]);
+  assert.equal(hhNoneRes?.choice, "None");
+
+  // Automotive: Motorcycle -> No
+  const motoRes = decideNoul("Do you own a motorcycle?", ["Yes", "No"]);
+  assert.equal(motoRes?.choice, "No");
+
+  // Automotive: Decision maker -> Contribute equally
+  const autoDmRes = decideChoice("Are you the primary decision maker in your household for automotive-related purchases?", [
+    "I make all decisions",
+    "I make most decisions",
+    "I contribute Equally in automotive decisions",
+    "Someone else makes decisions",
+  ]);
+  assert.equal(autoDmRes?.choice, "I contribute Equally in automotive decisions");
+
+  // Automotive: Owned vehicle
+  const vehRes = decideChoice("Which of the following do you currently own in your household?", [
+    "Motorcycle",
+    "Automobile/truck/van",
+    "Boat",
+    "None",
+  ]);
+  assert.equal(vehRes?.choice, "Automobile/truck/van");
+
+  // Travel: Airlines
+  const airRes = decideChoice("Which international airlines have you flown with during the last 12 months?", [
+    "British Airways",
+    "Air Canada",
+    "Lufthansa",
+    "None",
+  ]);
+  assert.equal(airRes?.choice, "Air Canada");
+
+  // On-demand services: DoorDash
+  const servRes = decideChoice("Which of the following services do you utilize on a regular basis?", [
+    "Uber Eats",
+    "DoorDash",
+    "Instacart",
+    "None",
+  ]);
+  assert.equal(servRes?.choice, "DoorDash");
+
+  // Sports: Football
+  const sportRes = decideChoice("Which of the following sports do you watch regularly?", [
+    "Basketball",
+    "Football",
+    "Baseball",
+    "None",
+  ]);
+  assert.equal(sportRes?.choice, "Football");
+
+  // Household industries
+  const hhIndRes = decideChoice("Do you, or does anyone in your household, work in any of the following industries?", [
+    "Retail",
+    "Computer Hardware",
+    "Hospitality",
+    "None",
+  ]);
+  assert.equal(hhIndRes?.choice, "Computer Hardware");
+
+  // Education industry check
+  const eduIndRes = decideChoice("Which of the following best describes your current profession?", [
+    "Elementary School Teacher",
+    "Higher Education Professor",
+    "I don't work in the education industry",
+  ]);
+  assert.equal(eduIndRes?.choice, "I don't work in the education industry");
+}
+
 console.log("PASS: test_system1_decision");
 
 

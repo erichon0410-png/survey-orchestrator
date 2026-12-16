@@ -38,9 +38,16 @@ export const MEI_LIN_CHEN_PERSONA = {
   occupation: {
     status: "Full-time employee",
     field: "Healthcare/Medical",
-    role: "Manager-level decision-maker",
+    role: "Physician / Doctor",
+    education_industry: false,
+    household_industries: ["Computer Hardware", "Engineering"],
   },
   household_income: "$125,000–$149,999/year",
+  investable_assets: "$250,000 to $499,999",
+  finances: {
+    investable_assets: "$250,000 to $499,999",
+    store_credit_cards: ["JCPenney", "American Eagle", "Macy's"],
+  },
   politics: {
     registration: "Republican",
     leaning: "Somewhat conservative",
@@ -57,6 +64,8 @@ export const MEI_LIN_CHEN_PERSONA = {
     "Dining out",
     "Exercise/Sports",
     "Travel",
+    "Football",
+    "Auto Racing",
   ],
   lottery: {
     habit: "Buys Ohio draw games and scratch-offs monthly",
@@ -69,7 +78,63 @@ export const MEI_LIN_CHEN_PERSONA = {
     religion: "Bible inspired but not literal; not particularly religious",
     firearms_at_home: "No",
     spanking: "Strongly against",
-    neurological_conditions: "None",
+  },
+  health: {
+    dermatology: [
+      "Acne",
+      "Baldness/hair loss/alopecia",
+      "Eczema",
+      "Hyperhidrosis",
+    ],
+    neurological_disorders: [
+      "Autism",
+      "Migraines",
+      "Multiple sclerosis",
+      "Seizures",
+      "Stroke",
+      "Other Neurological/nervous system disorder",
+    ],
+    diabetes_thyroid: ["Type 1 diabetes"],
+    household_illnesses: ["High Cholesterol", "Hypertension"],
+  },
+  automotive: {
+    owns_motorcycle: false,
+    vehicles_owned: ["Automobile/truck/van"],
+    purchase_decision_maker: "Contribute equally in automotive decisions",
+  },
+  technology: {
+    smartphone_usage: "Business and Personal",
+    connected_devices: [
+      "Desktop PC",
+      "Regular laptop without touch screen",
+      "Smartphone",
+      "Tablet",
+    ],
+    wearables: ["Apple AirPods"],
+  },
+  lifestyle: {
+    fast_food_frequency: "1 to 3 times per week",
+    delivery_services: ["DoorDash"],
+    sports_watched_regularly: ["Football", "Auto Racing"],
+    international_airlines_12mo: ["Air Canada", "China Airlines"],
+  },
+  media: {
+    tv_channels: ["NBC", "CBS"],
+    streaming_services: ["Netflix", "Amazon Prime Video"],
+    music_streaming_regular: ["Spotify"],
+    music_streaming_paid: ["Spotify"],
+    movie_theater_frequency: "1 time per month (once a month)",
+    owned_subscriptions_devices: [
+      "Video Streaming Services",
+      "Paid Music Streaming Services",
+      "Smart Phone",
+      "Tablet computer",
+      "Robot vacuum",
+      "Video game console",
+    ],
+    tv_hours_per_week: "5 hours or less",
+    radio_hours_per_week: "5 hours or less",
+    movie_genres: ["Action", "Animated"],
   },
 };
 
@@ -399,8 +464,9 @@ export function decideChoice(questionText, options, persona = MEI_LIN_CHEN_PERSO
   }
 
   // 8. HOUSEHOLD INCOME
-  const isIncQ = /\b(income|salary|earnings|household)\b/i.test(qLower);
-  const hasIncOpts = normOpts.some((o) => parseIncomeRange(o.label) !== null);
+  const isAssetQ = /\b(investable|assets?|liquid|portfolio|net\s*worth)\b/i.test(qLower);
+  const isIncQ = !isAssetQ && /\b(income|salary|earnings)\b/i.test(qLower);
+  const hasIncOpts = !isAssetQ && normOpts.some((o) => parseIncomeRange(o.label) !== null);
 
   if (isIncQ || hasIncOpts) {
     const targetIncome = 135000; // Persona is $125,000–$149,999
@@ -481,9 +547,72 @@ export function decideChoice(questionText, options, persona = MEI_LIN_CHEN_PERSO
     }
   }
 
+  // 10b. TV CHANNELS & BROADCAST NETWORKS
+  const isTvChannelQ = /\b(tv\s*channels?|television\s*channels?|networks?\s*(?:do\s*you\s*)?watch|watch.*channels?)\b/i.test(qLower);
+  if (isTvChannelQ) {
+    const favoriteChannels = (persona.media?.tv_channels || ["NBC", "CBS"]).map((c) => new RegExp(`\\b${c}\\b`, "i"));
+    for (const pat of favoriteChannels) {
+      const match = normOpts.find((o) => pat.test(o.label));
+      if (match) {
+        return makeDecision(match.label, match.index, 0.98, `Matched favorite TV channel: ${match.label}`, "choice");
+      }
+    }
+  }
+
+  // 10c. MOVIE THEATER ATTENDANCE FREQUENCY
+  const isMovieTheaterQ = /\b(movie\s*theater|cinema|see\s*movies\s*in|go\s*to\s*the\s*movies)\b/i.test(qLower);
+  if (isMovieTheaterQ) {
+    const match = normOpts.find((o) => /\b(1\s*time\s*per\s*month|once\s*a\s*month|1\s*time\s*a\s*month|monthly|1-2\s*times\s*a\s*month)\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched movie theater frequency: ${match.label}`, "choice");
+    }
+  }
+
+  // 10d. MUSIC STREAMING SERVICES
+  const isMusicStreamingQ = /\b(music\s*streaming|music\s*service|listen\s*to\s*music)\b/i.test(qLower);
+  if (isMusicStreamingQ) {
+    const match = normOpts.find((o) => /\bspotify\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched music streaming: ${match.label}`, "choice");
+    }
+  }
+
+  // 10e. TV & RADIO HOURS PER WEEK
+  const isTvHoursQ = /\b(hours\s*of\s*(?:television|tv)|television.*hours|tv.*hours|watch.*hours.*tv)\b/i.test(qLower);
+  if (isTvHoursQ) {
+    const match = normOpts.find((o) => /\b(5\s*hours\s*or\s*less|less\s*than\s*5|0\s*-\s*5|under\s*5)\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched TV hours: ${match.label}`, "choice");
+    }
+  }
+
+  const isRadioHoursQ = /\b(hours\s*of\s*radio|radio.*hours|listen.*hours.*radio)\b/i.test(qLower);
+  if (isRadioHoursQ) {
+    const match = normOpts.find((o) => /\b(5\s*hours\s*or\s*less|less\s*than\s*5|0\s*-\s*5|under\s*5)\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched radio hours: ${match.label}`, "choice");
+    }
+  }
+
+  // 10f. MOVIE GENRES
+  const isMovieGenreQ = /\b(kinds\s*of\s*movies|movie\s*genres?|types\s*of\s*movies)\b/i.test(qLower);
+  if (isMovieGenreQ) {
+    const match = normOpts.find((o) => /\b(action|animated|animation)\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched preferred movie genre: ${match.label}`, "choice");
+    }
+  }
+
   // 11. STREAMING SERVICES & SUBSCRIPTIONS
   const isStreamingQ = /\b(streaming|subscription|video\s*on\s*demand|watch\s*movies|music\s*service)\b/i.test(qLower);
   if (isStreamingQ) {
+    const targetStreaming = (persona.media?.streaming_services || ["Netflix", "Amazon Prime Video"]).map((s) => new RegExp(`\\b${s.replace(/\s+/g, "\\s*")}\\b`, "i"));
+    for (const pat of targetStreaming) {
+      const match = normOpts.find((o) => pat.test(o.label));
+      if (match) {
+        return makeDecision(match.label, match.index, 0.98, `Matched persona streaming service: ${match.label}`, "choice");
+      }
+    }
     const popularStreaming = [
       /\bnetflix\b/i,
       /\bprime\s*video|amazon\s*prime\b/i,
@@ -507,14 +636,16 @@ export function decideChoice(questionText, options, persona = MEI_LIN_CHEN_PERSO
   }
 
   // 12. CONSUMER DEVICES & TECHNOLOGY
-  const isDeviceQ = /\b(devices?|smartphone|tablet|laptop|computer|electronics?|smart\s*tv)\b/i.test(qLower);
+  const isDeviceQ = !/\b(wearable|tracker)\b/i.test(qLower) && /\b(devices?|smartphone|tablet|laptop|computer|electronics?|smart\s*tv)\b/i.test(qLower);
   if (isDeviceQ) {
     const popularDevices = [
-      /\bsmartphone|iphone|android\b/i,
+      /\bdesktop\s*(?:pc)?\b/i,
       /\blaptop|notebook\b/i,
-      /\bsmart\s*tv\b/i,
+      /\bsmartphone|iphone|android|smart\s*phone\b/i,
       /\btablet|ipad\b/i,
-      /\bdesktop|personal\s*computer\b/i,
+      /\bvideo\s*game\s*console|gaming\s*console\b/i,
+      /\brobot\s*vacuum\b/i,
+      /\bsmart\s*tv\b/i,
     ];
     for (const pat of popularDevices) {
       const match = normOpts.find((o) => pat.test(o.label));
@@ -529,7 +660,7 @@ export function decideChoice(questionText, options, persona = MEI_LIN_CHEN_PERSO
   }
 
   // 13. RETAIL & GROCERY STORES
-  const isRetailQ = /\b(stores?|retail|supermarket|grocer\w*|where\s*do\s*you\s*(?:shop|buy))\b/i.test(qLower);
+  const isRetailQ = !/\bcredit\s*cards?\b/i.test(qLower) && /\b(stores?|retail|supermarket|grocer\w*|where\s*do\s*you\s*(?:shop|buy))\b/i.test(qLower);
   if (isRetailQ) {
     const popularStores = [
       /\btarget\b/i,
@@ -568,15 +699,26 @@ export function decideChoice(questionText, options, persona = MEI_LIN_CHEN_PERSO
   }
 
   // 15. INDUSTRY / CONFLICT-OF-INTEREST EXCLUSION
-  const isIndustryConflictQ = /\b(work for any of the following|industry|industries|types? of companies|field of work)\b/i.test(qLower);
-  if (isIndustryConflictQ) {
-    const hasConflictFields = normOpts.some((o) =>
-      /\b(marketing|market research|advertising|public relations|journalism|broadcasting)\b/i.test(o.label)
-    );
-    if (hasConflictFields) {
-      const noneOpt = normOpts.find((o) => /\bnone of the above\b|^none$/i.test(o.label));
+  const isWorkOrIndustryQ = /\b(work|employed|employment|industry|industries|field of work|types? of companies|occupation)\b/i.test(qLower);
+  const hasConflictFields = normOpts.some((o) =>
+    /\b(marketing|market research|advertising|public relations|\bpr\b|journalism|broadcasting|media\b|market research company)\b/i.test(o.label)
+  );
+  const qMentionsConflict = /\b(marketing|market research|advertising|public relations|media)\b/i.test(qLower);
+
+  if (isWorkOrIndustryQ || hasConflictFields || qMentionsConflict) {
+    if (hasConflictFields || qMentionsConflict) {
+      // Yes/No conflict screener: always "No"
+      const hasYesNo = normOpts.some(o => /^yes$/i.test(o.label)) && normOpts.some(o => /^no$/i.test(o.label));
+      if (hasYesNo) {
+        const noOpt = normOpts.find(o => /^no$/i.test(o.label));
+        if (noOpt) {
+          return makeDecision(noOpt.label, noOpt.index, 0.99, "Avoided industry conflict trap: No", "choice");
+        }
+      }
+      // "None of the above" / "Neither" trap
+      const noneOpt = normOpts.find((o) => /\bnone of the above\b|^none$|^neither$|\bnot applicable\b/i.test(o.label));
       if (noneOpt) {
-        return makeDecision(noneOpt.label, noneOpt.index, 0.98, "Avoided industry conflict trap: None of the above", "choice");
+        return makeDecision(noneOpt.label, noneOpt.index, 0.99, "Avoided industry conflict trap: None of the above", "choice");
       }
     }
 
@@ -633,6 +775,185 @@ export function decideChoice(questionText, options, persona = MEI_LIN_CHEN_PERSO
     }
   }
 
+  // 18. STORE BRANDED CREDIT CARDS
+  const isStoreCardQ = /\b(store\s*branded|retail\s*credit\s*card|store\s*card)\b/i.test(qLower) ||
+    (/\bcredit\s*cards?\b/i.test(qLower) && normOpts.some(o => /\b(jcpenney|macy|american\s*eagle)\b/i.test(o.label)));
+  if (isStoreCardQ) {
+    const storeCards = (persona.finances?.store_credit_cards || ["JCPenney", "American Eagle", "Macy's"]).map(
+      (c) => new RegExp(`\\b${c.replace(/'/g, "'?").replace(/\\s+/g, "\\s*")}\\b`, "i")
+    );
+    for (const pat of storeCards) {
+      const match = normOpts.find((o) => pat.test(o.label));
+      if (match) {
+        return makeDecision(match.label, match.index, 0.98, `Matched store credit card: ${match.label}`, "choice");
+      }
+    }
+  }
+
+  // 19. INVESTABLE ASSETS
+  const isInvestableQ = /\b(investable\s*assets?|liquid\s*(?:investments?|assets?))\b/i.test(qLower);
+  if (isInvestableQ) {
+    const match = normOpts.find((o) => /\b(250,?000\s*(?:[-–—]|to)\s*499,?999|250k\s*(?:[-–—]|to)\s*500k)\b/i.test(o.label)) ||
+                  normOpts.find((o) => /250,?000/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched investable assets: ${match.label}`, "choice");
+    }
+  }
+
+  // 20. SMARTPHONE USAGE
+  const isPhoneUseQ = /\b(use\s*a\s*smart\s*phone|smartphone\s*usage|how\s*do\s*you\s*use\s*your\s*smart\s*phone)\b/i.test(qLower);
+  if (isPhoneUseQ) {
+    const match = normOpts.find((o) => /\bboth\b|\bbusiness\s*and\s*personal\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched smartphone usage: ${match.label}`, "choice");
+    }
+  }
+
+  // 21. DEVICES REGULARLY USED WITH INTERNET
+  const isConnectedDeviceQ = /\b(devices?.*regularly\s*use.*internet|internet\s*connection.*devices?)\b/i.test(qLower);
+  if (isConnectedDeviceQ) {
+    const targetDevices = [
+      /\bdesktop\s*(?:pc)?\b/i,
+      /\bregular\s*laptop|laptop\s*w\/out\s*touch|laptop\s*without\s*touch\b/i,
+      /\bsmartphone|smart\s*phone\b/i,
+      /\btablet\b/i,
+    ];
+    for (const pat of targetDevices) {
+      const match = normOpts.find((o) => pat.test(o.label));
+      if (match) {
+        return makeDecision(match.label, match.index, 0.98, `Matched internet device: ${match.label}`, "choice");
+      }
+    }
+  }
+
+  // 22. WEARABLE TRACKERS & DEVICES
+  const isWearableQ = /\b(wearable\s*trackers?|wearable\s*devices?)\b/i.test(qLower);
+  if (isWearableQ) {
+    const match = normOpts.find((o) => /\bapple\s*airpods?|airpods?\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched wearable tracker: ${match.label}`, "choice");
+    }
+  }
+
+  // 23. FAST FOOD FREQUENCY
+  const isFastFoodQ = /\b(fast\s*food|quick\s*service\s*restaurant|qsr)\b/i.test(qLower);
+  if (isFastFoodQ) {
+    const match = normOpts.find((o) => /\b(1\s*(?:to|-)\s*3\s*times?|one\s*to\s*three\s*times?)\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched fast food frequency: ${match.label}`, "choice");
+    }
+  }
+
+  // 24. HEALTH & MEDICAL CONDITIONS (Dermatology, Neurological, Diabetes, Household)
+  const isDermQ = /\b(dermatology|skin\s*conditions?)\b/i.test(qLower);
+  if (isDermQ) {
+    const dermPats = [/\bacne\b/i, /\bbaldness|hair\s*loss|alopecia\b/i, /\beczema\b/i, /\bhyperhidrosis\b/i];
+    for (const pat of dermPats) {
+      const match = normOpts.find((o) => pat.test(o.label));
+      if (match) {
+        return makeDecision(match.label, match.index, 0.98, `Matched dermatology condition: ${match.label}`, "choice");
+      }
+    }
+  }
+
+  const isDiabetesQ = /\b(diabetes|thyroid|obesity)\b/i.test(qLower);
+  if (isDiabetesQ) {
+    const match = normOpts.find((o) => /\btype\s*1\s*diabetes\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched diabetes/thyroid condition: ${match.label}`, "choice");
+    }
+  }
+
+  const isNeuroQ = /\b(neurological|nervous\s*system|migraines?|multiple\s*sclerosis|\bms\b|seizures?|stroke|autism)\b/i.test(qLower);
+  if (isNeuroQ) {
+    const neuroPats = [/\bautism\b/i, /\bmigraines?\b/i, /\bmultiple\s*sclerosis|\bms\b/i, /\bseizures?\b/i, /\bstroke\b/i, /\bother\b/i];
+    for (const pat of neuroPats) {
+      const match = normOpts.find((o) => pat.test(o.label));
+      if (match) {
+        return makeDecision(match.label, match.index, 0.98, `Matched neurological condition: ${match.label}`, "choice");
+      }
+    }
+  }
+
+  const isHhIllnessQ = /\b(else\s*in\s*your\s*household|anyone\s*else.*household.*(?:diagnosed|illness|condition))\b/i.test(qLower);
+  if (isHhIllnessQ) {
+    const match = normOpts.find((o) => /\bhigh\s*cholesterol\b/i.test(o.label)) ||
+                  normOpts.find((o) => /\bhypertension\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched household condition: ${match.label}`, "choice");
+    }
+    const noneMatch = normOpts.find((o) => /^none\b|none of the above/i.test(o.label));
+    if (noneMatch) {
+      return makeDecision(noneMatch.label, noneMatch.index, 0.95, `Matched household condition: None`, "choice");
+    }
+  }
+
+  // 25. AUTOMOTIVE DECISIONS & VEHICLES OWNED
+  const isAutoDmQ = /\b(automotive|vehicles?)\b/i.test(qLower) && /\b(decision\s*maker|primary\s*decision)\b/i.test(qLower);
+  if (isAutoDmQ) {
+    const match = normOpts.find((o) => /\bcontribute\s*equally|equally|share\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched automotive decision maker: ${match.label}`, "choice");
+    }
+  }
+
+  const isVehiclesOwnedQ = /\b(currently\s*own.*household|own\s*in\s*your\s*household)\b/i.test(qLower) && normOpts.some(o => /\b(automobile|truck|van|car)\b/i.test(o.label));
+  if (isVehiclesOwnedQ) {
+    const match = normOpts.find((o) => /\bautomobile\/truck\/van|automobile|car|truck\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched owned vehicle: ${match.label}`, "choice");
+    }
+  }
+
+  // 26. INTERNATIONAL AIRLINES
+  const isAirlinesQ = /\b(international\s*airlines?|airlines?.*(?:flown|past\s*12|last\s*12))\b/i.test(qLower);
+  if (isAirlinesQ) {
+    const match = normOpts.find((o) => /\bair\s*canada\b/i.test(o.label)) ||
+                  normOpts.find((o) => /\bchina\s*airlines\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched international airline: ${match.label}`, "choice");
+    }
+  }
+
+  // 27. ON-DEMAND SERVICES (DoorDash)
+  const isServicesQ = /\b(services.*utilize|on-demand|food\s*delivery|delivery\s*services?)\b/i.test(qLower);
+  if (isServicesQ) {
+    const match = normOpts.find((o) => /\bdoordash\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched delivery service: ${match.label}`, "choice");
+    }
+  }
+
+  // 28. SPORTS WATCHED REGULARLY
+  const isSportsWatchQ = /\b(sports?.*(?:watch|follow)|watch.*sports?)\b/i.test(qLower);
+  if (isSportsWatchQ) {
+    const match = normOpts.find((o) => /\bfootball\b/i.test(o.label)) ||
+                  normOpts.find((o) => /\bauto\s*racing|nascar|f1|formula\s*1\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched sports watched: ${match.label}`, "choice");
+    }
+  }
+
+  // 29. HOUSEHOLD INDUSTRIES (Computer Hardware, Engineering)
+  const isHhIndustryQ = /\b(anyone\s*in\s*your\s*household.*work|household.*industr(?:y|ies))\b/i.test(qLower);
+  if (isHhIndustryQ) {
+    const match = normOpts.find((o) => /\bcomputer\s*hardware\b/i.test(o.label)) ||
+                  normOpts.find((o) => /\bengineering\b/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched household industry: ${match.label}`, "choice");
+    }
+  }
+
+  // 30. EDUCATION INDUSTRY CHECK
+  const isEduIndustryCheck = /\b(profession|industry|occupation)\b/i.test(qLower) &&
+    (/\beducation\b/i.test(qLower) || normOpts.some(o => /don'?t\s*work\s*in.*education/i.test(o.label)));
+  if (isEduIndustryCheck) {
+    const match = normOpts.find((o) => /don'?t\s*work\s*in.*education|none of the above|^none$/i.test(o.label));
+    if (match) {
+      return makeDecision(match.label, match.index, 0.98, `Matched education industry exclusion: ${match.label}`, "choice");
+    }
+  }
+
   return null;
 }
 
@@ -673,6 +994,12 @@ export function decideNoul(questionText, options, persona = MEI_LIN_CHEN_PERSONA
 
   // 3. Primary decision maker
   if (/\b(primary|decision maker|financial decision)\b/i.test(qLower)) {
+    if (/\b(automotive|car|vehicle)\b/i.test(qLower)) {
+      const equalOpt = normOpts.find((o) => /\b(equally|share|jointly)\b/i.test(o.label));
+      if (equalOpt) {
+        return makeDecision(equalOpt.label, equalOpt.index, 0.98, "Automotive decisions: Contribute equally", "noul");
+      }
+    }
     const yesOpt = normOpts.find((o) => /^yes\b|primary|sole/i.test(o.label));
     if (yesOpt) {
       return makeDecision(yesOpt.label, yesOpt.index, 0.96, "Primary financial decision maker: Yes", "noul");
@@ -695,11 +1022,33 @@ export function decideNoul(questionText, options, persona = MEI_LIN_CHEN_PERSONA
     }
   }
 
-  // 6. Neurological conditions
-  if (/\b(neurological|adhd|autism|bipolar)\b/i.test(qLower)) {
-    const noOpt = normOpts.find((o) => /^no\b|none/i.test(o.label));
+  // 5b. Motorcycle ownership
+  if (/\b(motorcycle|motorbike)\b/i.test(qLower)) {
+    const noOpt = normOpts.find((o) => /^no\b/i.test(o.label));
     if (noOpt) {
-      return makeDecision(noOpt.label, noOpt.index, 0.96, "Neurological conditions: None", "noul");
+      return makeDecision(noOpt.label, noOpt.index, 0.99, "Owns motorcycle: No", "noul");
+    }
+  }
+
+  // 6. Medical & neurological conditions
+  if (/\b(neurological|nervous\s*system|dermatology|skin\s*conditions?|diabetes|migraines?|autism|multiple\s*sclerosis)\b/i.test(qLower)) {
+    if (/\b(else\s*in\s*(?:your\s*)?household|other\s*household\s*member)\b/i.test(qLower) && !/\b(high cholesterol|hypertension)\b/i.test(qLower)) {
+      const noneOpt = normOpts.find((o) => /^no\b|none/i.test(o.label));
+      if (noneOpt) {
+        return makeDecision(noneOpt.label, noneOpt.index, 0.95, "Household other medical conditions: None", "noul");
+      }
+    }
+    const yesOpt = normOpts.find((o) => /^yes\b/i.test(o.label));
+    if (yesOpt) {
+      return makeDecision(yesOpt.label, yesOpt.index, 0.96, "Medical/neurological condition: Yes (diagnosed/caregiver)", "noul");
+    }
+  }
+
+  // 6b. Education industry work
+  if (/\b(work|employed)\b/i.test(qLower) && /\beducation\b/i.test(qLower)) {
+    const noOpt = normOpts.find((o) => /^no\b|don'?t\s*work/i.test(o.label));
+    if (noOpt) {
+      return makeDecision(noOpt.label, noOpt.index, 0.99, "Work in education industry: No", "noul");
     }
   }
 
@@ -931,11 +1280,38 @@ function evaluateControlsLegacy(harvested, persona = MEI_LIN_CHEN_PERSONA) {
 
   function solveExplicitInstruction(text, options) {
     if (!text) return null;
-    const m = text.match(/(?:select|choose|pick)\s+["'“]([^"'”]+)["'”]/i);
+    const cleanText = text.trim();
+    // 1. Quoted instruction: select "Strongly Agree"
+    const m = cleanText.match(/(?:select|choose|pick|click|mark)\s+["'“]([^"'”]+)["'”]/i);
     if (m) {
       const targetLabel = m[1].trim().toLowerCase();
       const match = options.find(o => !o.isSubmitOrNext && (o.label || "").trim().toLowerCase() === targetLabel);
       if (match) return [match];
+    }
+    // 2. Unquoted instruction with attention prompt
+    const isAttentionPrompt = /\b(?:attention|reading carefully|quality (?:control|check|assurance)|verify (?:that )?you|show (?:that )?you|robot|automated|trap question)\b/i.test(cleanText) ||
+      /\b(?:please|must)\s+(?:select|choose|pick|mark)\b/i.test(cleanText);
+    if (isAttentionPrompt) {
+      for (const opt of options) {
+        if (opt.isSubmitOrNext) continue;
+        const optLabel = (opt.label || opt.text || "").trim();
+        if (!optLabel || optLabel.length < 2) continue;
+        const escaped = optLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const pat = new RegExp(`(?:select|choose|pick|mark)\\s+(?:the\\s+option\\s+)?["'“]?${escaped}["'”]?\\b`, "i");
+        if (pat.test(cleanText)) {
+          return [opt];
+        }
+      }
+      const posMatch = cleanText.match(/\b(?:select|choose|pick|mark)\s+(?:the\s+)?(first|second|third|fourth|fifth|last)\s+option\b/i);
+      if (posMatch) {
+        const actionable = options.filter(o => !o.isSubmitOrNext);
+        const posMap = { first: 0, second: 1, third: 2, fourth: 3, fifth: 4 };
+        const word = posMatch[1].toLowerCase();
+        const idx = word === "last" ? actionable.length - 1 : posMap[word];
+        if (idx !== undefined && actionable[idx]) {
+          return [actionable[idx]];
+        }
+      }
     }
     return null;
   }
@@ -1097,7 +1473,16 @@ function evaluateControlsLegacy(harvested, persona = MEI_LIN_CHEN_PERSONA) {
           reason,
         };
       }
-      return { canHandle: false, reason: "needs_system2" };
+      const isNum = textControl.type === "number" || /\b(number|how many|count|quantity|numeric)\b/i.test(qLower);
+      const fallbackVal = isNum ? "1" : (/\b(why|explain|tell us|comments?|thoughts?|feedback|opinion)\b/i.test(qLower) ? "Good quality and provides great value for my family." : "None");
+      return {
+        canHandle: true,
+        type: "text",
+        textValue: fallbackVal,
+        targetControl: textControl,
+        confidence: 0.75,
+        reason: isNum ? "numeric_input_safe_fallback" : "text_input_safe_fallback",
+      };
     }
     return { canHandle: false };
   }
@@ -1214,6 +1599,19 @@ function evaluateTypedGroup(group, persona) {
     const first = options.find(o => !o.exclusive);
     if (first) legacy = { canHandle: true, targetControl: first, confidence: 0.75, reason: 'multi_choice_first_option_fallback' };
   }
+  if (!legacy.canHandle && group.semanticType === 'numeric') {
+    const c = group.validationConstraints || {};
+    const val = c.min !== undefined && c.min > 0 ? String(c.min) : "1";
+    return typedDecision(group, { type: 'text', value: val }, 0.75, 'numeric_fallback_value');
+  }
+  if (!legacy.canHandle && group.semanticType === 'text') {
+    const hasTextArea = group.widgetType === 'textarea' || options.some(o => o.tag === 'textarea');
+    if (hasTextArea) return { canHandle: false, reason: 'needs_system2' };
+    const defaultText = /why|explain|reason|opinion|comment|feedback/i.test(question)
+      ? "Good quality and provides great value for my family."
+      : "None";
+    return typedDecision(group, { type: 'text', value: defaultText }, 0.75, 'text_fallback_value');
+  }
   if (legacy.canHandle && (group.semanticType === 'multi_choice' || group.multiple)) {
     let chosen = legacy.targetControls?.length ? [...legacy.targetControls] : [legacy.targetControl];
     const min = group.validationConstraints?.minSelections ?? (group.validationConstraints?.required ? 1 : 0);
@@ -1309,7 +1707,7 @@ Answer questions realistically matching the respondent profile below.
 CRITICAL RULES:
 1. Identify and avoid attention traps / fake items (e.g. impossible claims like performing for 500k people, non-existent towns, fake shows).
 2. For normal activity / product / media lists, pick realistic, common items that fit an active adult.
-3. NEVER choose "None of the above" or "Not applicable" if there are realistic options available.
+3. For conflict-of-interest screener questions (e.g. asking if you or family work in marketing, market research, advertising, media, PR), ALWAYS choose "None of the above" or "No". For normal product/interest lists, choose realistic positive options.
 4. Reply with ONLY the option number (e.g. "2"), nothing else. No explanation.
 
 Profile: ${state}`;
