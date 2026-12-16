@@ -7,6 +7,9 @@ import { getPersistentBidi } from "./system1_runner.mjs";
 import { isDashboardPage } from "./survey_page_state.mjs";
 export { isDashboardPage };
 
+let lastRefreshClickTs = 0;
+let lastSortTabClickTs = 0;
+
 export function findDashboardAction(controls = []) {
   if (!Array.isArray(controls) || controls.length === 0) return null;
 
@@ -46,22 +49,51 @@ export function findDashboardAction(controls = []) {
   const surveyCards = controls.filter((c) => {
     const cls = String(c.className || "");
     const lbl = String(c.label || c.text || "").trim();
-    if (c.y !== undefined && c.y < 120) return false;
-    if (/header|nav|toggler|tertiary|bonus/i.test(cls)) return false;
+    const isCard = /card_card|survey-card|surveyCard|survey-item/i.test(cls);
+    if (!isCard && c.y !== undefined && c.y < 70) return false;
+    if (/header|nav|toggler|tertiary|bonus|disabled|card_disabled/i.test(cls)) return false;
+    if (c.disabled || /disabled/i.test(String(c.ariaDisabled || ""))) return false;
     if (/& get|\bearn\b.*&|daily goal|survey bonus/i.test(lbl)) return false;
 
-    const isCard = /card_card|survey-card|surveyCard|survey-item/i.test(cls);
+    // NEVER click profile update cards
+    if (/complete your profile|survey profile|profiler/i.test(lbl)) return false;
+
     const hasBothMinAndSb = /\b\d+\s*min\b/i.test(lbl) && /\b\d+\s*(?:sb|pts)\b/i.test(lbl);
-    return isCard || hasBothMinAndSb;
+    if (!isCard && !hasBothMinAndSb) return false;
+
+    // Filter out 1-2 min micro-payout routers (often 1-2 SB jank)
+    const minMatch = lbl.match(/(\d+)\s*min/i);
+    const sbMatch = lbl.match(/(\d+)\s*(?:sb|pts)/i);
+    const mins = minMatch ? parseInt(minMatch[1], 10) : 0;
+    const sb = sbMatch ? parseInt(sbMatch[1], 10) : 0;
+    if (mins <= 2 && sb <= 10) return false;
+
+    return true;
   });
+
   if (surveyCards.length > 0) {
+    console.log(`[dashboard_launcher] Valid survey cards found (${surveyCards.length}):`, surveyCards.map(c => `[${c.className}] ${c.label}`));
+    // Score cards: prefer good SB/min ratio and reasonable duration (5 to 25 mins)
     surveyCards.sort((a, b) => {
-      const getSb = (c) => {
-        const m = String(c.label || c.text || "").match(/(\d+)\s*(?:sb|pts)/i);
-        return m ? parseInt(m[1], 10) : 0;
+      const scoreCard = (c) => {
+        const lbl = String(c.label || c.text || "");
+        const sbM = lbl.match(/(\d+)\s*(?:sb|pts)/i);
+        const minM = lbl.match(/(\d+)\s*min/i);
+        const sb = sbM ? parseInt(sbM[1], 10) : 10;
+        const mins = minM ? Math.max(1, parseInt(minM[1], 10)) : 15;
+        
+        let score = (sb / mins) * 10; // SB per minute efficiency
+        // Bonus for optimal duration sweet spot (8-20 mins)
+        if (mins >= 8 && mins <= 20) score += 30;
+        // Bonus for higher payout surveys (≥ 50 SB qualifies for bonus)
+        if (sb >= 50) score += 40;
+        // Penalize 40+ min marathons that frequently screenout late
+        if (mins > 30) score -= 30;
+        return score;
       };
-      return getSb(b) - getSb(a);
+      return scoreCard(b) - scoreCard(a);
     });
+
     const chosen = surveyCards[0];
     return {
       type: "survey_card",
@@ -70,17 +102,36 @@ export function findDashboardAction(controls = []) {
     };
   }
 
-  // 3. Refresh CTA ("Check for New Surveys")
+  // 3. Refresh CTA ("Check for New Surveys" or refresh icon) — rate-limited to once per 30s
   const refreshCta = controls.find((c) => {
     const lbl = String(c.label || c.text || "").trim();
-    return /check for new surveys|refresh surveys/i.test(lbl) ||
-           /refresh-surveys-cta/i.test(c.className || "");
+    const cls = String(c.className || "");
+    return /check for new surveys|refresh surveys|^refresh$/i.test(lbl) ||
+           /refresh-surveys-cta|refreshCallToAction/i.test(cls);
   });
-  if (refreshCta) {
+  if (refreshCta && (Date.now() - lastRefreshClickTs >= 30000)) {
+    lastRefreshClickTs = Date.now();
     return {
       type: "refresh_cta",
       target: refreshCta,
-      label: refreshCta.label || refreshCta.text || "Check for New Surveys",
+      label: refreshCta.label || refreshCta.text || "Refresh Surveys",
+    };
+  }
+
+  // 4. Try alternate sorting tabs (Most SB, Max SB/Min, Short Surveys) if current tab has no cards,
+  // rate-limited to at most once per 20s to prevent constant tab switching thrashing
+  const inactiveSortTab = controls.find((c) => {
+    const cls = String(c.className || "");
+    const lbl = String(c.label || c.text || "").trim();
+    return /sorting-bar_cta/i.test(cls) && !/sorting-bar_active/i.test(cls) &&
+           /^(most sb|max sb\/min|short surveys)$/i.test(lbl);
+  });
+  if (inactiveSortTab && (Date.now() - lastSortTabClickTs >= 20000)) {
+    lastSortTabClickTs = Date.now();
+    return {
+      type: "sort_tab",
+      target: inactiveSortTab,
+      label: inactiveSortTab.label || inactiveSortTab.text || "Sort Tab",
     };
   }
 
@@ -105,9 +156,31 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
         await bidi.navigate(dashUrl, allTargets[0].context);
         // Give the page time to load
         await new Promise(r => setTimeout(r, 5000));
+      } else {
+        // Ensure Swagbucks navigates to /surveys if currently on another Swagbucks page (e.g. /account, /home, /)
+        const sbTarget = allTargets.find(t => {
+          if (!t.url) return false;
+          try { return /(^|\.)swagbucks\.com$/i.test(new URL(t.url).hostname); } catch { return false; }
+        });
+        if (sbTarget && sbTarget.url) {
+          try {
+            const parsed = new URL(sbTarget.url);
+            if (!parsed.pathname.includes("/surveys")) {
+              await bidi.navigate("https://www.swagbucks.com/surveys", sbTarget.context);
+              await new Promise(r => setTimeout(r, 4000));
+            }
+          } catch {}
+        }
       }
 
-      const dashboardTargets = (await bidi.targets()).filter(t => isPageContext(t) && isDashboardPage(t) && !isWrongPortal(port, t.url));
+      let dashboardTargets = (await bidi.targets()).filter(t => isPageContext(t) && isDashboardPage(t) && !isWrongPortal(port, t.url));
+      if (dashboardTargets.length === 0 && allTargets.length > 0) {
+        const allowedHost = PORT_ALLOWED_HOST[port];
+        const dashUrl = HOST_DASHBOARD_URL[allowedHost] || "https://www.swagbucks.com/surveys";
+        await bidi.navigate(dashUrl, allTargets[0].context);
+        await new Promise(r => setTimeout(r, 4000));
+        dashboardTargets = (await bidi.targets()).filter(t => isPageContext(t) && isDashboardPage(t) && !isWrongPortal(port, t.url));
+      }
       if (dashboardTargets.length === 0) return { launched: false, reason: "not_on_dashboard" };
 
       // Prefer dashboard target that has active survey modal query params or the newest tab
@@ -143,7 +216,13 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
           });
         })()`, dashboardTarget.context);
       const action = findDashboardAction(controls);
+      console.log(`[dashboard_launcher] Action selected: ${action?.type} ("${action?.label}"), total controls: ${controls.length}`);
+      const cardCandidates = controls.filter(c => /card|survey/i.test(c.className || ""));
+      if (cardCandidates.length > 0) {
+        console.log(`[dashboard_launcher] Card candidate elements (${cardCandidates.length}):`, JSON.stringify(cardCandidates.map(c => `[${c.role}|${c.className}] "${(c.label || '').slice(0, 50)}"`)));
+      }
       if (!action) {
+        console.log(`[dashboard_launcher] No action found. Controls (${controls.length}):`, JSON.stringify(controls.map(c => `[${c.role}|${c.className}] "${(c.label || '').slice(0, 40)}"`)));
         return { launched: false, reason: "no_dashboard_action_found" };
       }
 
@@ -161,6 +240,7 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
           }
           if (el) {
             el.scrollIntoView({ behavior: 'instant', block: 'center' });
+            try { el.click(); } catch {}
             const r = el.getBoundingClientRect();
             return {
               x: Math.round(r.left + r.width / 2),

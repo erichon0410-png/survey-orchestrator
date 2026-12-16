@@ -10,32 +10,50 @@ const HTML = `<!doctype html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Camoufox live browser</title>
 <style>
-html, body { margin: 0; min-height: 100%; background: #111; color: #ccc; font-family: sans-serif; }
-body { min-height: 100vh; display: grid; place-items: center; }
-img { max-width: 100%; max-height: 100vh; object-fit: contain; }
-#status { position: fixed; bottom: 8px; left: 12px; font-size: 12px; }
+html, body { margin: 0; min-height: 100%; background: #111; color: #ccc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+body { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+#browser { max-width: 100vw; max-height: 100vh; object-fit: contain; }
+#status-bar { position: fixed; bottom: 12px; left: 16px; background: rgba(0, 0, 0, 0.85); color: #f3f4f6; padding: 6px 14px; border-radius: 20px; font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 8px; backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 4px 12px rgba(0,0,0,0.5); z-index: 100; user-select: none; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 8px #22c55e; transition: background 0.2s, box-shadow 0.2s; }
 </style>
 </head>
 <body>
-<img id="browser" alt="Live Camoufox browser"><span id="status">Connecting to browser…</span>
+<img id="browser" src="/screenshot" alt="Live Camoufox browser"><div id="status-bar"><span id="status-dot" class="dot"></span><span id="status-text">Live Stream Connecting…</span></div>
 <script>
 const image = document.getElementById('browser');
-const status = document.getElementById('status');
-let currentUrl;
+const statusText = document.getElementById('status-text');
+const statusDot = document.getElementById('status-dot');
+let currentUrl = null;
+let consecutiveFails = 0;
+
 async function poll() {
   try {
     const response = await fetch('/screenshot?t=' + Date.now(), { cache: 'no-store' });
     if (response.ok) {
-      const nextUrl = URL.createObjectURL(await response.blob());
-      image.src = nextUrl;
-      if (currentUrl) URL.revokeObjectURL(currentUrl);
-      currentUrl = nextUrl;
-      status.textContent = '';
+      const blob = await response.blob();
+      const nextUrl = URL.createObjectURL(blob);
+      const temp = new Image();
+      temp.onload = () => {
+        image.src = nextUrl;
+        if (currentUrl) URL.revokeObjectURL(currentUrl);
+        currentUrl = nextUrl;
+        statusDot.style.background = '#22c55e';
+        statusDot.style.boxShadow = '0 0 8px #22c55e';
+        statusText.textContent = 'Live • ' + new Date().toLocaleTimeString();
+        consecutiveFails = 0;
+      };
+      temp.src = nextUrl;
     } else {
-      status.textContent = 'Updating screenshot…';
+      consecutiveFails++;
+      statusDot.style.background = '#eab308';
+      statusText.textContent = 'Syncing frame…';
     }
   } catch (error) {
-    status.textContent = 'Updating screenshot…';
+    consecutiveFails++;
+    if (consecutiveFails > 4) {
+      statusDot.style.background = '#ef4444';
+      statusText.textContent = 'Reconnecting…';
+    }
   } finally {
     setTimeout(poll, 800);
   }
@@ -189,21 +207,12 @@ export function createViewerServer({
           res.end('Method not allowed');
           return;
         }
-        let body;
-        if (path === '/') {
-          body = HTML;
-        } else {
-          try {
-            body = await serialized(capture);
-          } catch (captureErr) {
-            if (lastGoodPng) {
-              body = lastGoodPng;
-            } else {
-              throw captureErr;
-            }
-          }
-        }
-        res.writeHead(200, { 'Content-Type': path === '/' ? 'text/html; charset=utf-8' : 'image/png', 'Cache-Control': 'no-store' });
+        let body = path === '/' ? HTML : await serialized(capture);
+        res.writeHead(200, {
+          'Content-Type': path === '/' ? 'text/html; charset=utf-8' : 'image/png',
+          'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+          'Pragma': 'no-cache',
+        });
         res.end(body);
         return;
       }
@@ -270,15 +279,22 @@ export function createViewerServer({
     }
   });
 
-  // Replacing nginx must not remove the existing /cdp BiDi WebSocket tunnel.
+  // Support both /cdp/ and /wd/session/ WebSocket upgrade tunnels.
   server.on('upgrade', (req, socket, head) => {
-    if (!req.url.startsWith('/cdp/')) {
+    let target;
+    let upstreamPath;
+    if (req.url.startsWith('/cdp/')) {
+      target = new URL(bidiUrl);
+      upstreamPath = req.url.slice(4);
+    } else if (req.url.startsWith('/wd/session/')) {
+      target = new URL(webdriverUrl);
+      upstreamPath = req.url.slice(3); // strip /wd prefix -> /session/...
+    } else {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       return;
     }
-    const target = new URL(bidiUrl);
     const upstream = http.request(target, {
-      path: req.url.slice(4), method: req.method,
+      path: upstreamPath, method: req.method,
       headers: { ...req.headers, host: target.host },
     });
     let connected = false;

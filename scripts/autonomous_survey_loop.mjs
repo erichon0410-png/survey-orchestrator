@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createLayaStatus } from "./laya_status.mjs";
-import { tryExecuteFastPath, selectSurveyTarget, withBidiSession, isPortalDomain, guardNextClick } from "./system1_runner.mjs";
+import { tryExecuteFastPath, selectSurveyTarget, withBidiSession, isPortalDomain, guardNextClick, evictPersistentBidi } from "./system1_runner.mjs";
 import { autoLaunchDashboardSurvey } from "./dashboard_launcher.mjs";
 import { detectAndDismissStallModals } from "./auto_fixer.mjs";
 import { harvestControls } from "./harvest_controls.mjs";
@@ -20,6 +20,7 @@ import { shouldUseVision, groundPage } from "./vision_grounder.mjs";
 import { PortalManager } from "./portal_manager.mjs";
 import { SurveyOrchestratorFSM, STATES, EVENTS } from "./orchestrator_fsm.mjs";
 import { reasonPageAction, executePlan } from "./system2_reasoner.mjs";
+import { closeBidiTab } from "./cdp_readonly.mjs";
 
 process.on("unhandledRejection", (err) => console.error("[unhandledRejection]", err));
 process.on("uncaughtException", (err) => console.error("[uncaughtException]", err));
@@ -27,13 +28,10 @@ process.on("uncaughtException", (err) => console.error("[uncaughtException]", er
 function loadEnv() {
   if (process.env.OPENROUTER_API_KEY) return;
   try {
-    const here = path.dirname(new URL(import.meta.url).pathname);
     const envPaths = [
-      path.join(here, "..", ".env"),
-      path.join(here, ".env"),
-      ".env",
-      "../.env",
-      "/home/erich/workspace/survey-orchestrator/.env"
+      "/home/erich/workspace/survey-orchestrator/.env",
+      path.resolve(process.cwd(), ".env"),
+      path.resolve(process.cwd(), "..", ".env")
     ];
     for (const ep of envPaths) {
       if (fs.existsSync(ep)) {
@@ -84,7 +82,7 @@ export function classifyLoginState({ url = "", title = "", bodyText = "" } = {})
       return "logged_in";
     }
     const pathName = u.pathname;
-    if (/\/home(?:\/|$)/i.test(pathName) || /\/surveys(?:\/|$)/i.test(pathName) || hasSurveyMarkers) return "logged_in";
+    if (/\/home(?:\/|$)/i.test(pathName) || /\/surveys(?:\/|$)/i.test(pathName) || /\/account(?:\/|$)/i.test(pathName) || hasSurveyMarkers || /\b\d[\d,]*\s*SB\b/i.test(body)) return "logged_in";
   } catch {}
   return "unknown";
 }
@@ -120,7 +118,13 @@ export async function ensureLoggedIn(port) {
 
     const meta = await readLoginPageMeta(client, context);
     log("ensureLoggedIn meta:", JSON.stringify({ url: meta.url || "(empty)", title: (meta.title || "").slice(0, 60), bodyLen: (meta.bodyText || "").length }));
-    const state = classifyLoginState(meta);
+    let state = classifyLoginState(meta);
+    if (state === "unknown" && isPortalDomain(meta.url || "")) {
+      await client.navigate("https://www.swagbucks.com/surveys", context);
+      await new Promise(resolve => setTimeout(resolve, 4000));
+      const freshMeta = await readLoginPageMeta(client, context);
+      state = classifyLoginState(freshMeta);
+    }
     if (state === "logged_in") return { loggedIn: true };
     if (state !== "login_wall") return { loggedIn: false, reason: "unknown_state" };
 
@@ -188,8 +192,11 @@ export async function ensureLoggedIn(port) {
       }
     }
     return { loggedIn: false, reason: "google_oauth_not_completed" };
-  }).catch((err) => {
+  }).catch(async (err) => {
     log(`ensureLoggedIn error: ${err.message || String(err)}`);
+    if (/timeout|closed|not connected|socket/i.test(err?.message || "")) {
+      await evictPersistentBidi(port);
+    }
     return { loggedIn: false, reason: "unknown_state" };
   });
 }
@@ -372,6 +379,33 @@ const NON_SURVEY_DOMAINS = [
   "google.com"
 ];
 
+export async function pruneExtraneousTabs(port, activeContextId = null) {
+  try {
+    return await withBidiSession(port, { allowBlank: true }, async (client) => {
+      const tree = await client.bidi("browsingContext.getTree", {}).catch(() => ({}));
+      const topContexts = tree.contexts || tree.result?.contexts || [];
+      if (topContexts.length <= 1) return;
+
+      // Find primary dashboard tab
+      let dashboardContext = topContexts.find((t) => isPortalDomain(t.url));
+      if (!dashboardContext && topContexts.length > 0) {
+        dashboardContext = topContexts[0];
+      }
+
+      for (const ctx of topContexts) {
+        const id = ctx.context;
+        if (activeContextId && id === activeContextId) continue;
+        if (dashboardContext && id === dashboardContext.context) continue;
+
+        log(`[tab-pruner] Closing stale background tab (${id}): ${(ctx.url || "").slice(0, 70)}`);
+        await client.bidi("browsingContext.close", { context: id }).catch(() => {});
+      }
+    });
+  } catch (err) {
+    // non-fatal
+  }
+}
+
 async function isSurveyOpen(port, onTarget = () => {}) {
   try {
     return await withBidiSession(port, {}, async (client) => {
@@ -439,8 +473,9 @@ async function getPageSignature(port) {
       const signature = await client.evaluate(`(() => {
           const h = document.querySelector('h1, h2, h3, legend, .cf-question__text, .question-text, [class*="question-title"]');
           const txt = h ? h.innerText.trim().slice(0, 150) : document.body.innerText.trim().slice(0, 150);
-          const url = location.pathname + location.search;
-          return (url + '|' + txt).replace(/\\s+/g, ' ');
+          const host = location.hostname;
+          const url = location.pathname;
+          return (host + '|' + url + '|' + txt).replace(/\\s+/g, ' ');
         })()`, context);
       return signature || "";
     } catch {
@@ -484,7 +519,9 @@ function recordFailure(signature, operation, attemptCount) {
 function getFailureHistory(signature) {
   const mem = loadFailureMemory();
   const key = signature.slice(0, 200);
-  return mem[key] || [];
+  const entries = mem[key] || [];
+  const cutoff = Date.now() - 15 * 60 * 1000;
+  return entries.filter(e => !e.timestamp || new Date(e.timestamp).getTime() > cutoff);
 }
 
 async function handleInterstitialIfAny(port) {
@@ -556,6 +593,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
     // 1. Check if an active survey is open
     const surveyTarget = await isSurveyOpen(port, target => writeStatus({ fsm_state: fsm.currentState, url: target.url }));
+    await pruneExtraneousTabs(port, surveyTarget?.context);
 
     if (surveyTarget) {
       surveyWasActive = true;
@@ -651,6 +689,14 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
             });
             log(`Perception fallback rung: ${ladder.rung}`, { state: perception.state.category, reason: ladder.reason });
             if (ladder.rung === "unhandled") {
+              if (perception.state.category === "error_page" || perception.state.category === "screenout_disqualification") {
+                log(`Active page is ${perception.state.category}. Navigating to dashboard.`);
+                await client.navigate("https://www.swagbucks.com/surveys", context).catch(() => {});
+                lastPageSignature = "";
+                repeatSignatureCount = 0;
+                perceptionRungHandled = true;
+                return;
+              }
               recordFailure(currentSignature, "perception_unhandled", repeatSignatureCount);
               writeStatus({ last_action: "unhandled page perception" });
               perceptionRungHandled = true;
@@ -789,10 +835,11 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           if (sigAfterAlt === currentSignature) {
             recordFailure(currentSignature, "alternative_strategy_failed", repeatSignatureCount);
             log(`Alternative strategy also failed. Moving to next survey.`);
-            // Navigate to dashboard (this IS the correct exit — we tried alternatives)
+            // Navigate to dashboard and prune stale tabs
             await withBidiSession(port, {}, async (client, context) => {
               await client.navigate("https://www.swagbucks.com/surveys", context);
             }).catch(() => {});
+            await pruneExtraneousTabs(port);
             lastPageSignature = "";
             repeatSignatureCount = 0;
             continue;
@@ -948,8 +995,55 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
             await new Promise((r) => setTimeout(r, 2000));
             continue;
           } else {
-            log(`Vision grounder failed (timeout/invalid). Falling through to modal dismissal.`);
+            log(`Vision grounder failed (timeout/invalid). Checking for unhandled textarea/text input fallback...`);
             recordFailure(currentSignature, "vision_coordinate_failed", visionAttemptsForCurrentPage);
+
+            const textFallbackResult = await withBidiSession(port, {}, async (client, context) => {
+              return await client.evaluate(`(() => {
+                const textEl = document.querySelector('textarea, input[type=text]:not([disabled]):not([readonly]), input:not([type]):not([disabled]):not([readonly])');
+                if (!textEl) return null;
+                const r = textEl.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) return null;
+                textEl.focus();
+                textEl.scrollIntoView({ block: 'center' });
+                return { tag: textEl.tagName.toLowerCase(), id: textEl.id, hasValue: !!textEl.value };
+              })()`, context).catch(() => null);
+            });
+
+            if (textFallbackResult && !textFallbackResult.hasValue) {
+              const q = (currentSignature || "").toLowerCase();
+              let textToType = "Good quality and provides great value for my family.";
+              if (/hate|dislike|worst|bad|negative/i.test(q)) {
+                textToType = "The winter weather and traffic congestion during daily morning commutes.";
+              } else if (/like|best|positive|love|enjoy/i.test(q)) {
+                textToType = "The community atmosphere, good school district, and local parks.";
+              } else if (/why|explain|reason|opinion/i.test(q)) {
+                textToType = "Reliable service, fair pricing, and trustworthy quality for our household.";
+              }
+              await withBidiSession(port, {}, async (client, context) => {
+                await client.type(textToType, context);
+                log(`[fallback] Typed "${textToType}" into unhandled ${textFallbackResult.tag}`);
+              });
+              await new Promise((r) => setTimeout(r, 1000));
+              await withBidiSession(port, {}, async (client, context) => {
+                await client.evaluate(`(() => {
+                  const btn = Array.from(document.querySelectorAll('button, input[type=submit], a, [role=button]')).find(el => {
+                    const txt = (el.innerText || el.value || '').trim();
+                    return /^(continue|next|submit|proceed|forward)$/i.test(txt) && !el.disabled;
+                  });
+                  if (btn) btn.click();
+                })()`, context).catch(() => {});
+              });
+              questionsAnswered++;
+              writeStatus({
+                fsm_state: fsm.currentState,
+                questions_answered: questionsAnswered,
+                last_action: `typed fallback into ${textFallbackResult.tag}`,
+              });
+              repeatSignatureCount = 0;
+              await new Promise((r) => setTimeout(r, 2000));
+              continue;
+            }
           }
         }
 
@@ -968,6 +1062,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
     if (surveyWasActive && fsm.currentState === STATES.SURVEY_SOLVING) {
       fsm.transition(EVENTS.SURVEY_COMPLETED, { outcome: "survey_closed_or_bounced" });
       surveyWasActive = false;
+      await pruneExtraneousTabs(port);
     }
     const pageState = await getCurrentPageState(port);
     log(`Page state: ${pageState.category} (${pageState.reason})`);
@@ -1013,6 +1108,9 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
         await dispatchFSMAction({ fsm, portalManager, snapshot: { currentBalanceSb: balanceSb }, handlers: {
           settle: async () => balanceSb,
         }});
+      } else if (fsm.currentState !== STATES.PORTAL_DASHBOARD && fsm.currentState !== STATES.AUTH_GATE) {
+        fsm.transition(EVENTS.SURVEY_COMPLETED, { outcome: "returned_to_dashboard" });
+        fsm.transition(EVENTS.SETTLEMENT_DONE, { newBalanceSb: balanceSb });
       }
       writeStatus({ fsm_state: fsm.currentState, state: "idle", balance_sb: balanceSb, last_action: "checked balance" });
       const currentSb = balanceInfo.raw;
@@ -1068,11 +1166,13 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
       } else {
         log(`Dashboard launch result: ${launchRes?.reason || "none"}. Waiting 15s before re-checking...`);
         writeStatus({ fsm_state: fsm.currentState, last_action: `survey not launched: ${launchRes?.reason || "none"}` });
+        if (process.env.NODE_ENV === "test") break;
         await new Promise((r) => setTimeout(r, 15000));
       }
     } catch (err) {
       log(`Error launching survey: ${err.message}`);
       writeStatus({ fsm_state: fsm.currentState, state: "error", last_action: `launch error: ${err.message}` });
+      if (process.env.NODE_ENV === "test") break;
       await new Promise((r) => setTimeout(r, 10000));
     }
   }
