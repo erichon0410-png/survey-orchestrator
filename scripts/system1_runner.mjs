@@ -115,7 +115,7 @@ export async function guardNextClick(bidi, { strict = false, context } = {}) {
   if (scan.sig !== nextTracker.sig) { nextTracker.sig = scan.sig; nextTracker.clicks = 0; }
   const flagged = (scan.errors?.length || 0) + (scan.unansweredRadio?.length || 0) + (scan.emptyRequired?.length || 0) > 0 || !!scan.textHit;
   const missing = (scan.unansweredRadio?.length || 0) + (scan.emptyRequired?.length || 0) > 0;
-  if ((prior >= 1 && flagged) || (strict && (missing || flagged))) {
+  if ((prior >= 1 && missing) || (strict && missing)) {
     console.log(`[fastpath] NOT clicking Next: page unchanged/unanswered. errors=${JSON.stringify(scan.errors)} unansweredRadio=${JSON.stringify(scan.unansweredRadio)} emptyRequired=${JSON.stringify(scan.emptyRequired)} hit=${scan.textHit}`);
     return { allow: false, reason: "validation_unanswered", scan };
   }
@@ -185,6 +185,7 @@ export function isSurveyTarget(target) {
     if (low.includes("recaptcha") || low.includes("doubleclick") || low.includes("googlesyndication") ||
         low.includes("service-worker") || low.includes("amazon") || low.includes("adsystem") ||
         low.includes("rokt.com") || low.includes("facebook.com") || low.includes("criteo") ||
+        low.includes("partnerpixels") || low.includes("pixel.rubiconproject") ||
         low.includes("disneyplus") || low.includes("microad") || low.includes("impact.com") ||
         low.includes("target.com") || low.includes("walmart.com") || low.includes("netflix.com")) {
       return false;
@@ -232,10 +233,19 @@ export function selectSurveyTarget(targets, options = {}) {
 // Module-level persistent BiDi clients per port (one WebSocket for the loop's lifetime)
 const _persistentClients = new Map();
 
+/** Forcefully evict and close the persistent client for a port */
+export async function evictPersistentBidi(port) {
+  const bidi = _persistentClients.get(port);
+  if (bidi) {
+    _persistentClients.delete(port);
+    try { await bidi.close(); } catch {}
+  }
+}
+
 /** Get or create the persistent BiDi client for a port. */
 export async function getPersistentBidi(port, options = {}) {
   let bidi = _persistentClients.get(port);
-  const isDisconnected = bidi && (bidi._connected === false || (bidi._ws && bidi._ws.readyState > 1));
+  const isDisconnected = bidi && (bidi._connected === false || (bidi._ws && bidi._ws.readyState !== 1));
   if (!bidi || isDisconnected) {
     if (bidi) {
       try { await bidi.close(); } catch {}
@@ -249,7 +259,7 @@ export async function getPersistentBidi(port, options = {}) {
 
 /** Borrow the driver's BiDi client, or attach to an existing session on this port. */
 export async function withBidiSession(port, options = {}, fn) {
-  const isTemporary = !options.bidi && (!!options.clientFactory || options.persistent === false || options.temporary === true);
+  const isTemporary = !options.bidi && (options.persistent === false || options.temporary === true || (!!options.clientFactory && options.persistent !== true));
   const bidi = options.bidi || (isTemporary ? await connectBidi(port, options) : await getPersistentBidi(port, options));
   try {
     const flatten = (contexts, parent = null) => contexts.flatMap(target => [
@@ -264,6 +274,11 @@ export async function withBidiSession(port, options = {}, fn) {
     if (!target || target.context == null) throw new Error(`No active page target found on port ${port}`);
     const isIframe = target.type === "iframe" || target.parent != null;
     return await fn(bidi, target.context, { target, isIframe });
+  } catch (err) {
+    if (!isTemporary && /timeout|closed|not connected|EPIPE|ECONNRESET/i.test(err?.message || "")) {
+      await evictPersistentBidi(port);
+    }
+    throw err;
   } finally {
     if (isTemporary) {
       await bidi.close().catch(() => {});

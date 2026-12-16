@@ -140,6 +140,18 @@ export class BidiClient {
       pending.reject(error);
     }
     this._pending.clear();
+    const ws = this._ws;
+    this._ws = null;
+    if (ws) {
+      try {
+        if (typeof ws.terminate === 'function') ws.terminate();
+        else if (typeof ws.close === 'function') ws.close();
+      } catch {}
+    }
+  }
+
+  disconnect(reason = 'Disconnected by caller') {
+    this._disconnect(new Error(reason));
   }
 
   connect() {
@@ -168,7 +180,7 @@ export class BidiClient {
     return connected;
   }
 
-  bidi(method, params = {}, timeoutMs = 30_000) {
+  bidi(method, params = {}, timeoutMs = 20_000) {
     if (!this._connected) throw new Error('Not connected');
     const id = this._id++;
     return new Promise((resolve, reject) => {
@@ -180,7 +192,9 @@ export class BidiClient {
         pending.reject(error);
       };
       const timer = setTimeout(() => {
-        fail(new Error(`BiDi timeout: ${method} (${timeoutMs}ms)`));
+        const timeoutError = new Error(`BiDi timeout: ${method} (${timeoutMs}ms)`);
+        // On command timeout, terminate the stalled socket so dead connections are not reused
+        this._disconnect(timeoutError);
       }, timeoutMs);
       this._pending.set(id, { resolve, reject, timer });
       try {
