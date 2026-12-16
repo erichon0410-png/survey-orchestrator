@@ -96,3 +96,19 @@ survey-orchestrator/
    - Non-autoregressive decision engine (`scripts/system1_decision.mjs`) handles standard demographic and multiple-choice questions in sub-15ms without LLM latency.
    - Pacing regulator (`scripts/human_pacer.mjs`) enforces realistic reading duration (~220 WPM + 300ms/option, min 3.5s floor) and randomized dwell times before clicking options and submitting to prevent platform speeder bans.
    - Seamless fallback: Unhandled open textareas or complex ranking pages cleanly defer to System 2 (`dsh`).
+
+---
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on `erichon0410-png/survey-orchestrator` (public repo), via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
