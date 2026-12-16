@@ -88,4 +88,28 @@ describe("page_state_classifier", () => {
     });
     assert.strictEqual(state.category, "dashboard_return");
   });
+
+  it("never classifies intro page with thank you and Next button as screenout", () => {
+    const harvest = {
+      controls: [{ role: "button", label: "Next", isSubmitOrNext: true }],
+      nextButton: { role: "button", label: "Next", isSubmitOrNext: true },
+      diagnostics: { nativeFieldCount: 0 }
+    };
+    const state = classifyPageState(harvest, {
+      url: "https://survey.marketresearch.com/start",
+      title: "Research Survey",
+      bodyText: "Thank you for participating in this important research study. Your answers are confidential. Click Next to proceed."
+    });
+    assert.strictEqual(state.category, "interstitial");
+  });
+
+  it("classifies provider server error / unavailable survey as screenout_disqualification", () => {
+    const harvest = { controls: [], diagnostics: { nativeFieldCount: 0 } };
+    const state = classifyPageState(harvest, {
+      url: "https://nrg.decipherinc.com/survey/selfserve/53b/us123",
+      title: "Error",
+      bodyText: "Fatal error when executing user-defined code. Sorry, due to an error this survey is currently unavailable."
+    });
+    assert.strictEqual(state.category, "screenout_disqualification");
+  });
 });

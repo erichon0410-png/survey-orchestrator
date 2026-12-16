@@ -137,22 +137,37 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
     const context = resolveTarget(control, options).contextId;
     const actions = browserActions(client, context);
     const result = await actions.evaluate(`(() => {
-      const inp = document.querySelector(${JSON.stringify(control.selector || current.selector)});
-      if (!inp || inp.disabled || inp.readOnly || inp.getAttribute('aria-disabled') === 'true') return { ok:false, reason:'missing_or_disabled_input' };
+      let inp = document.querySelector(${JSON.stringify(control.selector || current.selector)});
+      if (!inp) return { ok:false, reason:'missing_or_disabled_input' };
+      if (!(inp instanceof HTMLSelectElement || inp instanceof HTMLInputElement || inp instanceof HTMLTextAreaElement)) {
+        inp = inp.querySelector('select, input, textarea') || inp;
+      }
+      if (inp.disabled || inp.readOnly || inp.getAttribute('aria-disabled') === 'true') return { ok:false, reason:'missing_or_disabled_input' };
       const widget = ${JSON.stringify(current.widgetType)};
       const nativeSelect = inp instanceof HTMLSelectElement;
       const nativeInput = inp instanceof HTMLInputElement || inp instanceof HTMLTextAreaElement;
-      if (widget === 'select' ? !nativeSelect : !nativeInput) return { ok:false, reason:'unsupported_custom_widget' };
+      if (!nativeSelect && !nativeInput) return { ok:false, reason:'unsupported_custom_widget' };
       if (widget === 'slider' && inp.type !== 'range') return { ok:false, reason:'unsupported_custom_slider' };
       inp.focus();
-      const values = ${JSON.stringify(selectedValues)};
-      if (nativeSelect && values) {
-        for (const opt of inp.options) opt.selected = values.includes(opt.value);
+      const targetVal = ${JSON.stringify(value)};
+      const targetVals = ${JSON.stringify(selectedValues)} || (targetVal !== null && targetVal !== undefined && targetVal !== '' ? [targetVal] : []);
+      if (nativeSelect) {
+        let matched = false;
+        for (const opt of inp.options) {
+          const match = targetVals.includes(opt.value) || targetVals.includes((opt.text || '').trim());
+          opt.selected = match;
+          if (match) matched = true;
+        }
+        if (!matched && targetVal) {
+          const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+          if (setter) setter.call(inp, targetVal);
+          else inp.value = targetVal;
+        }
       } else {
-        const prototype = nativeSelect ? HTMLSelectElement.prototype : inp instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const prototype = inp instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
-        if (setter) setter.call(inp, ${JSON.stringify(value)});
-        else inp.value = ${JSON.stringify(value)};
+        if (setter) setter.call(inp, targetVal);
+        else inp.value = targetVal;
       }
       inp.dispatchEvent(new Event('input', { bubbles:true }));
       inp.dispatchEvent(new Event('change', { bubbles:true }));
