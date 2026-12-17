@@ -26,6 +26,9 @@ import {
 } from "./native_ai_provider.mjs";
 import { watchTurn } from "./native_harness.mjs";
 
+const requiresImmediateStop = state =>
+  ["challenge", "authentication_required", "technical_error"].includes(state?.category);
+
 function sanitizeUrl(raw) {
   try {
     const u = new URL(raw);
@@ -559,7 +562,7 @@ export async function runNativeAgent({
           let dashHarvest = await harvestTab(client, dashboardContext, { signal: activeSignal, maxAttempts: 2 });
           if (dashHarvest) {
             let dashState = classifyPageState(dashHarvest, dashHarvest);
-            if (dashState.category === "challenge" || dashState.category === "authentication_required") {
+            if (requiresImmediateStop(dashState)) {
               row.final_state = "quit_early";
               row.quit_reason = dashState.category;
               return;
@@ -578,7 +581,7 @@ export async function runNativeAgent({
               await wait(350, activeSignal);
               dashHarvest = (await harvestTab(client, dashboardContext, { signal: activeSignal, maxAttempts: 1 })) || dashHarvest;
               dashState = classifyPageState(dashHarvest, dashHarvest);
-              if (dashState.category === "challenge" || dashState.category === "authentication_required") {
+              if (requiresImmediateStop(dashState)) {
                 row.final_state = "quit_early";
                 row.quit_reason = dashState.category;
                 return;
@@ -647,6 +650,12 @@ export async function runNativeAgent({
                 }
                 const dashNow = await harvestTab(client, dashboardContext, { signal: activeSignal, maxAttempts: 1 }).catch(() => null);
                 if (!dashNow) continue;
+                const currentState = classifyPageState(dashNow, dashNow);
+                if (requiresImmediateStop(currentState)) {
+                  row.final_state = "quit_early";
+                  row.quit_reason = currentState.category;
+                  return;
+                }
 
                 const hasDialog = (dashNow.activeDialogs?.length || 0) > 0;
                 if (hasDialog) hadDialogInLaunch = true;
@@ -673,7 +682,7 @@ export async function runNativeAgent({
                     { controls: dialogControls, questionGroups: newGroups },
                     { url: dashNow.url, title: dashNow.title, bodyText: currentDialogSig },
                   );
-                  if (dialogState.category === "challenge" || dialogState.category === "authentication_required" ||
+                  if (requiresImmediateStop(dialogState) ||
                       (dialogState.category === "screenout_disqualification" && currentDialogSig !== initialDialogSig)) {
                     row.final_state = "quit_early";
                     row.quit_reason = dialogState.category;
@@ -725,7 +734,7 @@ export async function runNativeAgent({
                   if (dialogSig === lastHandledDialogSig) continue;
 
                   const launchState = classifyPageState(launchHarvest, launchHarvest);
-                  if (launchState.category === "challenge" || launchState.category === "authentication_required" || launchState.category === "screenout_disqualification") {
+                  if (requiresImmediateStop(launchState) || launchState.category === "screenout_disqualification") {
                     row.final_state = "quit_early";
                     row.quit_reason = launchState.category;
                     return;
@@ -930,7 +939,7 @@ export async function runNativeAgent({
             continue;
           }
           loadingPolls = 0;
-          if (state.category === "challenge" || state.category === "authentication_required") {
+          if (requiresImmediateStop(state)) {
             row.final_state = "quit_early";
             row.quit_reason = state.category;
             return;
@@ -1204,7 +1213,7 @@ export async function runNativeAgent({
               row.submission_receipt = redact(String(reinspected.bodyText || "").slice(0, 240));
               return "complete";
             }
-            if (reState?.category === "screenout_disqualification" || reState?.category === "challenge" || reState?.category === "authentication_required") {
+            if (reState?.category === "screenout_disqualification" || requiresImmediateStop(reState)) {
               row.final_state = "quit_early";
               row.quit_reason = reState.category;
               return "quit";
@@ -1292,9 +1301,15 @@ export async function runNativeAgent({
               if (!postHarvest) break;
             }
           }
-          if (!postHarvest || postHarvest.url !== harvest.url ||
-              ["challenge", "authentication_required", "survey_complete", "screenout_disqualification", "dashboard_return"]
-                .includes(classifyPageState(postHarvest, postHarvest).category)) continue;
+          if (!postHarvest) continue;
+          const postState = classifyPageState(postHarvest, postHarvest);
+          if (requiresImmediateStop(postState)) {
+            row.final_state = "quit_early";
+            row.quit_reason = postState.category;
+            return;
+          }
+          if (postHarvest.url !== harvest.url ||
+              ["survey_complete", "screenout_disqualification", "dashboard_return"].includes(postState.category)) continue;
           const postGroups = visibleQuestionGroups(postHarvest);
           if (decision.action === "answer_only") {
             continue;

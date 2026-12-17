@@ -64,10 +64,17 @@ export function classifyPageState(harvest, meta = {}) {
     : "";
   if (/captcha|verify (?:that )?you(?: are|'re) (?:a )?human|security challenge|not a robot/i.test(text) || harvest?.challenge) return stop("challenge");
   if (/sign in to continue|log in to continue|session (?:has )?expired|authentication required/i.test(text) || harvest?.login) return stop("authentication_required");
+  const completed = /\bsurvey (?:is )?complete[.!\s]*$|thank you for completing (?:the |this |our )?survey|your responses have been recorded/i.test(bodyText);
+  // A receipt can share a page with a secondary resource failure. An
+  // explicit provider failure also explains otherwise generic unavailability.
+  const failureText = [bodyText, dialogText, meta.title].join("\n");
+  if (/(?:^|\n)\s*connection timed out\b|\berror reference number:\s*5\d{2}\b|\bHTTP(?: error)?\s+5\d{2}\b|fatal error when executing user-defined code/i.test(failureText)) {
+    return stop(completed ? "survey_complete" : "technical_error");
+  }
   if (!isPortalDashboard && DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(bodyText))) return stop("screenout_disqualification");
   if (dialogText && DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(dialogText))) return stop("screenout_disqualification");
   if (harvest?.errors?.length || /missing answers?|this field is required|please (?:answer|select (?:an |at least one )?(?:option|answer))|invalid response/i.test(bodyText)) return stop("validation_error");
-  if (/\bsurvey (?:is )?complete[.!\s]*$|thank you for completing (?:the |this |our )?survey|your responses have been recorded/i.test(bodyText)) return stop("survey_complete");
+  if (completed) return stop("survey_complete");
   if (isPortalHost(meta.url) && /no (?:more |available )?surveys|check back later/i.test(bodyText) && !answerable.length) return stop("dashboard_empty");
   // Cards can remain visible outside a qualification dialog on the portal.
   if (harvest?.activeDialogs?.length && questionGroups.some(g => g?.isVisible !== false &&

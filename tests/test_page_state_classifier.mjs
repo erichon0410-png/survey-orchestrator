@@ -103,14 +103,15 @@ describe("page_state_classifier", () => {
     assert.strictEqual(state.category, "interstitial");
   });
 
-  it("classifies provider server error / unavailable survey as screenout_disqualification", () => {
+  it("distinguishes a fatal provider error from an unavailable survey", () => {
     const harvest = { controls: [], diagnostics: { nativeFieldCount: 0 } };
     const state = classifyPageState(harvest, {
       url: "https://nrg.decipherinc.com/survey/selfserve/53b/us123",
       title: "Error",
       bodyText: "Fatal error when executing user-defined code. Sorry, due to an error this survey is currently unavailable."
     });
-    assert.strictEqual(state.category, "screenout_disqualification");
+    assert.strictEqual(state.category, "technical_error");
+    assert.strictEqual(classifyPageState(harvest, { bodyText: "This survey is unavailable." }).category, "screenout_disqualification");
   });
 });
 
@@ -236,4 +237,20 @@ describe("apology-modal-on-dashboard mask (S6 decision: stays as-is)", () => {
     );
     assert.equal(result.category, "dashboard_return");
   });
+});
+
+it("stops on infrastructure errors without masking completion or genuine screenouts", () => {
+  const classify = bodyText => classifyPageState(
+    { controls: [{ role: "button", label: "Take me back" }] },
+    { url: "https://partner.example/t/abc", bodyText },
+  );
+  for (const text of ["Connection timed out", "HTTP 502 Bad Gateway", "Error reference number: 503",
+    "We tried, but something broke. Sorry.\nConnection timed out\nError reference number: 522\nTake me back"]) {
+    const state = classify(text);
+    assert.equal(state.category, "technical_error");
+    assert.equal(state.stop, true);
+  }
+  assert.equal(classify("Thank you for completing the survey!\nError reference number: 522").category, "survey_complete");
+  assert.equal(classify("You do not qualify for this survey.").category, "screenout_disqualification");
+  assert.equal(classify("Error reference number: 5220").category, "unknown");
 });

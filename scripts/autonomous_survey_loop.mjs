@@ -569,6 +569,10 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
   fsm.transition(EVENTS.PREFLIGHT_OK);
 
   const writeStatus = createLayaStatus(port);
+  const stopForProviderError = () => {
+    writeStatus({ state: "error", last_action: "technical_error" });
+    return { completed: false, questionsAnswered, reason: "technical_error" };
+  };
   writeStatus();
   // Keep the watchdog fresh even while a browser/model action is awaiting a reply.
   const heartbeat = setInterval(() => writeStatus(), 5000);
@@ -674,9 +678,14 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 
       // 2. Execute fast-path on active questionnaire with post-action verification
       try {
+        let providerFailed = false;
         let perceptionRungHandled = false;
         await withBidiSession(port, {}, async (client, context) => {
           const perception = await perceiveActivePage(client, context);
+          if (perception.state.category === "technical_error") {
+            providerFailed = true;
+            return;
+          }
           if (perception.harvest.controls.length === 0) {
             const ladder = await executeFallbackLadder({
               harvestResult: perception.harvest,
@@ -727,6 +736,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
             }
           }
         });
+        if (providerFailed) return stopForProviderError();
         if (perceptionRungHandled) continue;
         const fastRes = await tryExecuteFastPath(port, {
           target: surveyTarget,
@@ -735,6 +745,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
           repeatAttempt: repeatSignatureCount,
         });
 
+        if (fastRes?.reason === "technical_error") return stopForProviderError();
         if (fastRes && fastRes.handled) {
           const postAction = await withBidiSession(port, {}, async (client, context) => {
             const fresh = await perceiveActivePage(client, context);
@@ -744,6 +755,7 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
               state: fresh.state,
             };
           }).catch(() => null);
+          if (postAction?.state?.category === "technical_error") return stopForProviderError();
           const isConsent = fastRes.action === "consent_page_submitted";
           questionsAnswered += isConsent || fastRes.decision?.type === "interstitial" ? 0 : (fastRes.questionsAnswered ?? 1);
           writeStatus({
@@ -1067,6 +1079,8 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
     const pageState = await getCurrentPageState(port);
     log(`Page state: ${pageState.category} (${pageState.reason})`);
     switch (pageState.category) {
+      case "technical_error":
+        return stopForProviderError();
       case "active_questionnaire":
         log("Questionnaire detected during discovery; retrying survey detection.");
         continue;

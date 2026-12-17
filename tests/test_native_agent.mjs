@@ -2453,3 +2453,25 @@ test("browser validation reports updated bounds and the binary choice clicks its
   assert.match(feedback[1], /browser_validation.*Q1.*"max":5/);
   assert.deepEqual(posts, ["visits=3&enjoy=yes&hits=1"]);
 });
+
+test("technical errors stop before inference or a return-button click", async t => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end('<main>Connection timed out<br>Error reference number: 522<button onclick="window.clicked=true">Take me back</button></main>');
+  });
+  const siteUrl = await listen(server, t) + "/question";
+  const viewer = await setupRealBrowserViewer(t, 3014, siteUrl);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "technical-stop-"));
+  const clicks = [];
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014, siteUrl, authorized: true, dataDir, ...viewer, paceActions: false,
+    provider: "openai-compatible", model: "test-model", aiFetchFn: assert.fail,
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    emit: e => { if (e.record?.startsWith("ACTION: click")) clicks.push(e.record); },
+  }), { dir: logs, list: () => [] });
+  assert.equal(summary.quit_reason, "technical_error", JSON.stringify(summary));
+  assert.equal(summary.final_state, "quit_early");
+  assert.equal(summary.completion_confirmed, false);
+  assert.deepEqual(clicks, []);
+  assert.equal(await viewer.page.evaluate(() => !!window.clicked), false);
+});
