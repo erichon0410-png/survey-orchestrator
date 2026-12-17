@@ -1,3 +1,4 @@
+import "./lib/isolated_data.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -136,12 +137,8 @@ for (const [name, run] of [['runner', tryExecuteFastPath], ['driver', attemptFas
   });
 }
 
-await test('native cursor injection registers a callable BiDi preload and evaluates it immediately', async t => {
+await test('deprecated injection sends no commands', async t => {
   const { bidi, peer } = await fixture(t);
   await injectVirtualCursor(bidi, { context: 'survey' });
-  const preload = peer.commands.find(c => c.method === 'script.addPreloadScript');
-  assert.ok(preload, 'register native BiDi preload');
-  assert.deepEqual(preload.params.contexts, ['survey']);
-  assert.match(preload.params.functionDeclaration, /^\(\) =>/);
-  assert.ok(peer.commands.some(c => c.method === 'script.evaluate' && c.params.expression.includes('codex-virtual-cursor')));
+  assert.ok(!peer.commands.some(c=>["script.addPreloadScript","script.evaluate"].includes(c.method)));
 });

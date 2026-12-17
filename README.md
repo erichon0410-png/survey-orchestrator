@@ -1,8 +1,16 @@
 # Survey Orchestrator
 
-High-performance multi-agent survey completion fleet. Spawns autonomous browser workers bound to isolated Docker containers to farm questionnaires on reward platforms (Swagbucks, Survey Junkie, Eureka, Opinion Outpost) using the consistent **Mei Lin Chen** respondent profile.
+The default CLI uses DSH. Selecting `--harness native` runs the agent on existing browser sessions. Add `--read-only` to inspect them. Simulations require `--fixture`. Credential containment and profile review remain outstanding before live use. See the [offline runbook](docs/RUNBOOK_DOCKER_FLEET.md) and [profile review](docs/profile-review.md).
 
----
+```sh
+npm test
+npm run fleet:start -- --harness native --parallel --read-only
+node scripts/survey_driver.mjs --harness native --port 3014 --fixture success --max-surveys 1
+```
+
+## Historical architecture
+
+The following notes describe the pre-migration environment. Use the runbook above for current commands.
 
 ## 🏗 Architecture
 
@@ -13,7 +21,7 @@ High-performance multi-agent survey completion fleet. Spawns autonomous browser 
 │  scripts/fleet_supervisor.mjs    ← Fleet orchestration, health watchdog     │
 │  scripts/survey_driver.mjs       ← Per-agent multi-turn lifecycle driver    │
 │  scripts/deploy_fleet.mjs        ← Flexible CLI agent launcher              │
-│  scripts/cdp_control.mjs         ← High-level Chrome DevTools CLI helper   │
+│  scripts/fleet_registry.mjs      ← Local service and driver configuration  │
 │  scripts/survey_agent.patch.yml  ← Cordis profile patch (tools + providers) │
 │  prompts/survey_agent_prompt.txt ← Anti-refusal persona + survey guidance   │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -22,13 +30,10 @@ High-performance multi-agent survey completion fleet. Spawns autonomous browser 
          ├── Serving: Unsloth Studio, Raw llama.cpp, or Cloud (OpenRouter / OpenAI)
          ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ Docker Browser Containers (Debian 13, Chromium, CDP proxy on :3000)         │
+│ Docker Browser Containers (Camoufox, WebDriver BiDi)                       │
 │                                                                             │
 │  Port 3013 ──▶ SurveyCompleter-gmail-03 (Survey Junkie)                     │
 │  Port 3014 ──▶ SurveyCompleter-gmail-04 (Swagbucks)                         │
-│  Port 3015 ──▶ SurveyCompleter-gmail-05 (Survey Junkie)                     │
-│  Port 3016 ──▶ SurveyCompleter-gmail-06 (Survey Junkie)                     │
-│  Port 3017 ──▶ SurveyCompleter-gmail-07 (Swagbucks)                         │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -38,16 +43,25 @@ High-performance multi-agent survey completion fleet. Spawns autonomous browser 
 
 ### 1. Requirements
 - **Node.js**: v20+ (Node 22 recommended)
-- **Docker Compose**: Running the 5 `SurveyCompleter` browser containers
+- **Docker Compose**: Only browser-03 and browser-04 are active
 - **LLM Serving Engine**: Any OpenAI-compatible server (local `llama-server`, `Unsloth Studio`, or cloud APIs)
 
-### 2. Deploying the Fleet
+### 2. Offline checks and configuration
+
+Run `npm test` with the Playwright Chromium fixture browser installed. The tests use disposable data directories. Production data defaults to `reports/` and `logs/`. Set `SURVEY_DATA_DIR` to relocate both or use `SURVEY_REPORTS_DIR` and `SURVEY_LOGS_DIR` separately.
+
+The supervisor uses the local fleet registry. The default driver still requires the DSH binary for model turns. The driver reads existing environment variables first, then `SURVEY_ENV_FILE` if supplied, then the project `.env`. Keep credentials outside Git. Confirm revocation or rotation of previously exposed credentials before any external run.
+
+### 3. Deploying the Fleet
+
+The supervisor accepts `npm run fleet:start -- --single 3014` or `npm run fleet:start -- --parallel`. It defaults to 3013. Use one controller at a time. The commands below are for direct deployment.
+
 ```bash
-# Deploy all 5 agents (defaults to DSH headless + local model)
+# Deploy the default single port (3013)
 node scripts/deploy_fleet.mjs
 
 # Deploy specific ports only (e.g. Swagbucks 3014 and SurveyJunkie 3013)
-node scripts/deploy_fleet.mjs 3013 3014
+node scripts/deploy_fleet.mjs --parallel
 
 # Check fleet and container health
 node scripts/fleet_status.mjs
@@ -95,7 +109,7 @@ If using Unsloth Studio with speculative decoding and automatic port proxying:
 export SURVEY_HARNESS="dsh"
 export SURVEY_MODEL_PROVIDER="unsloth-studio"
 export SURVEY_MODEL="Ornith-1.5-9B-Q4_K_M"
-export UNSLOTH_STUDIO_API_KEY="sk-unsloth-your-token"
+# Supply UNSLOTH_STUDIO_API_KEY through your local secret manager
 export UNSLOTH_STUDIO_BASE_URL="http://tank.tail576f3e.ts.net:8080/v1" # or your local studio endpoint
 ```
 
@@ -181,4 +195,6 @@ Run the full automated test suite:
 ```bash
 npm test
 ```
-All 10 test suites (isolation, mouse emulation, fast crash guard, idle timeouts, DSH argument passing, and clean exit) must pass before pushing to production.
+All active test suites must pass before release.
+
+[Daily balance accounting](docs/balance-accounting.md) documents the ledger fields, local day boundaries, and review process.

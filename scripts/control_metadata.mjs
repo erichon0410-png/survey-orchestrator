@@ -45,6 +45,10 @@ export function collectQuestionGroups(controlElements, visibleControls, getLabel
     return 'button';
   }
   function semantic(el, w, container) {
+    // A group is a container, not a selectable answer. Skip unnamed
+    // carousel buttons and redundant role mirrors of native radio inputs.
+    if (['group','radiogroup'].includes(el.getAttribute('role')) || (w === 'button' && !getLabel(el) && !el.value)) return null;
+    if (w === 'radio' && el.tagName !== 'INPUT' && el.closest('label')?.querySelector('input[type="radio"]')) return null;
     const explicit = el.getAttribute('data-semantic-type') || container?.getAttribute('data-semantic-type');
     if (explicit) return explicit;
     if (w === 'checkbox') return 'multi_choice';
@@ -74,8 +78,13 @@ export function collectQuestionGroups(controlElements, visibleControls, getLabel
     // CSS-module SPAs may put same-name choices directly under main, with the
     // question heading in a sibling div. A per-label fallback splits every option
     // into its own question; use the semantic main/form scope in that case.
+    const list = !explicitContainer && el.name && ['radio','checkbox'].includes(w)
+      ? el.closest('label')?.parentElement : null;
+    const choiceList = list && list.children.length > 1 && Array.from(list.children).every(child =>
+      child.tagName === 'LABEL' && child.querySelector('input')?.name === el.name
+    ) ? list : null;
     const namedChoiceScope = !explicitContainer && el.name && ['radio', 'checkbox'].includes(w)
-      ? el.closest('main, form') : null;
+      ? choiceList || el.closest('main, form') : null;
     const container = explicitContainer || namedChoiceScope;
     const s = control.isSubmitOrNext || controlIsNavigation(el) ? null : semantic(el, w, container);
     // Controls retain all legacy fields; unique selectors now also work without IDs.
@@ -99,7 +108,8 @@ export function collectQuestionGroups(controlElements, visibleControls, getLabel
     const groupId = isMatrix ? 'matrix:' + selector(matrix) : 'question:' + scopeId + ':' + (grouped ? groupKey : selector(el));
     if (!groups.has(groupId)) {
       const titleEl = container?.querySelector('legend, .sg-question-title, .cf-question__text, .cf-question__title, .question-text, [class*="question-title"], [class*="question-text"], h1, h2, h3, h4');
-      const title = text(titleEl) || references(container, 'aria-labelledby') || container?.getAttribute('aria-label') || getLabel(el) || extractQuestion();
+      const prompt = choiceList?.previousElementSibling;
+      const title = (prompt && !prompt.querySelector('input, select, textarea') && text(prompt).slice(0,400)) || text(titleEl) || references(container, 'aria-labelledby') || container?.getAttribute('aria-label') || getLabel(el) || extractQuestion();
       groups.set(groupId, {
         questionGroupId: groupId, name: el.name || el.id || groupId, title,
         semanticType: isMatrix ? 'matrix' : s, widgetType: w,

@@ -146,7 +146,7 @@ Severity: H = breaks a run or risks the account; M; L. Confidence: CONFIRMED (ra
 
 **H-9. `autofix` redeploys bypass the restart cap and the fast-crash guard.** `auto_fixer.mjs:494,512` reset `attemptsByPort` after each *successful* deploy, so a driver that dies within seconds is redeployed on every 30 s tick forever; the supervisor's cap (4 per 60 min, `fleet_supervisor.mjs:~930`) and fast-crash guard (`agentStartTimes`, only set by the supervisor's own deploy at ~966) never see these deploys because the port is alive again by the time the deploy loop runs. Simulation: 12 ticks, driver dead each tick -> 12 `deployAgent` calls. CONFIRMED. Every redeploy resets `MAX_TURNS`/`MAX_NUDGES` (per process) and truncates `agent_<port>.log`, so a failing driver burns LLM turns without bound until the 4 h runtime cap.
 
-**H-10. Wrong-platform actions in the loop.** `autonomous_survey_loop.mjs:113` (login), `:123`, `:655`, `:694`, `:840`, `:1093` hard-code `swagbucks.com`. `node autonomous_survey_loop.mjs 3013` would navigate the Survey Junkie container to Swagbucks and attempt Google OAuth on whichever `@gmail.com` account the picker shows (line ~175 regexp accepts any gmail). Nothing in the loop calls `enforcePlatformLock`. READ.
+**H-10. Wrong-platform actions in the loop.** `autonomous_survey_loop.mjs:113` (login), `:123`, `:655`, `:694`, `:840`, `:1093` hard-code `swagbucks.com`. `node autonomous_survey_loop.mjs 3013` would navigate the Survey Junkie container to Swagbucks and attempt Google OAuth on whichever `@example.invalid` account the picker shows (line ~175 regexp accepts any gmail). Nothing in the loop calls `enforcePlatformLock`. READ.
 
 ### Medium
 

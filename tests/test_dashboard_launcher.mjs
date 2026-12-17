@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { isDashboardPage, findDashboardAction } from "../scripts/dashboard_launcher.mjs";
-// Include deployment regressions in both the focused deploy command and npm test.
-import "./test_deploy_fleet.mjs";
 
 console.log("Testing dashboard launcher module...");
 
@@ -81,6 +79,16 @@ assert.equal(isDashboardPage({}), false);
   const action = findDashboardAction(mockControls);
   assert.ok(action, "Must select a survey card");
   assert.equal(action.type, "survey_card");
+}
+
+// 5. findDashboardAction skips obscured background cards and does not match arbitrary modal labels via modalStartExtra
+{
+  const mockControls = [
+    { role: "button", label: "Ok, let's go", x: 640, y: 460, isVisible: true },
+    { role: "button", label: "Start survey", obscured: true, x: 300, y: 300, isVisible: true },
+  ];
+  const action = findDashboardAction(mockControls, { modalStartExtra: /^ok,?\s*let's\s*go$/i });
+  assert.equal(action, null, "obscured cards must be ignored and modalStartExtra band-aid must be removed");
 }
 
 console.log("PASS test_dashboard_launcher");

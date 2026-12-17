@@ -7,9 +7,11 @@
 //   earnings_graph.html   self-contained per-account balance chart + $20/mo cost line + break-even
 // Node >= 18, stdlib only. No I/O at import time; the CLI block runs on `node build_earnings_graph.mjs`.
 
+import { dataPaths } from "./data_paths.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { queryDailyEarnings } from "./earnings_sync.mjs";
 import { readAll } from "./earnings_ledger.mjs";
 import { deriveEvents, dailyEarnings, cumulativeSeries } from "./earnings_derive.mjs";
 import { renderEarningsChart, findBreakEven } from "./chart_png.mjs";
@@ -17,7 +19,7 @@ import { renderEarningsChart, findBreakEven } from "./chart_png.mjs";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, "..");
-const REPORTS_DIR = path.join(ROOT, "reports");
+const REPORTS_DIR = dataPaths(ROOT).reports;
 const LEDGER_PATH = path.join(REPORTS_DIR, "earnings_ledger.jsonl");
 const CSV_PATH = path.join(REPORTS_DIR, "earnings_daily.csv");
 const SPEND_LEDGER_PATH = path.join(REPORTS_DIR, "spend_ledger.jsonl");
@@ -91,7 +93,7 @@ export function buildSpendLedger(events) {
 function earliestActiveDate(entries) {
   let m = null;
   for (const e of entries) {
-    if (e && e.ts && (m === null || String(e.ts) < m)) m = String(e.ts);
+    if (e?.ts && (m === null || (e.date ?? e.ts) < m)) m = e.date ?? e.ts;
   }
   if (!m) return null;
   const d = new Date(m);
@@ -106,7 +108,7 @@ function earliestActiveDate(entries) {
  * @returns {{csv:string, spendLedger:string, pngBuffer:Buffer, html:string,
  *            series:Array, events:Array, dailyRows:Array, t0Date:string, breakEven:(object|null)}}
  */
-export function computeArtifacts(entries, { costPerDayUsd = COST_PER_DAY_USD, t0Date = null } = {}) {
+export function computeArtifacts(entries, { dailyRecords = [], costPerDayUsd = COST_PER_DAY_USD, t0Date = null } = {}) {
   const all = Array.isArray(entries) ? entries : [];
   const events = deriveEvents(all);
   const dailyRows = dailyEarnings(events);
@@ -116,7 +118,7 @@ export function computeArtifacts(entries, { costPerDayUsd = COST_PER_DAY_USD, t0
   const csv = buildCsv(dailyRows);
   const spendLedger = buildSpendLedger(events);
   const pngBuffer = renderEarningsChart({ series, costPerDayUsd, t0Date: t0 });
-  const html = generateHTML(all, buildSeries(all), { costPerDayUsd, t0Date: t0, breakEven });
+  const html = generateHTML(all, buildSeries(all), { dailyRecords, costPerDayUsd, t0Date: t0, breakEven });
   return { csv, spendLedger, pngBuffer, html, series, events, dailyRows, t0Date: t0, breakEven };
 }
 
@@ -178,6 +180,9 @@ function generateHTML(entries, seriesData, chart = {}) {
 </head>
 <body>
 <h1>Survey Fleet Cumulative Earnings</h1>
+<h2>Daily completions</h2>
+${chart.dailyRecords.filter(r=>/^\d{4}-\d\d-\d\d$/.test(r.date) && Number.isInteger(r.surveys_completed)).map(r=>
+  `<div>${r.date} · Port ${Number(r.port)} · ${r.surveys_completed} completed</div>`).join("")}
 <p class="subtitle">Generated ${now} &middot; per-account balance vs $20/mo cost line</p>
 
 <div class="chart-container">
@@ -359,13 +364,14 @@ const isCLI = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(
 
 if (isCLI) {
   let entries;
-  if (!fs.existsSync(LEDGER_PATH)) {
+  const dailyRecords = queryDailyEarnings();
+  if (!fs.existsSync(LEDGER_PATH) && !dailyRecords.length) {
     console.error(`ERROR: Ledger not found at ${LEDGER_PATH}`);
     process.exit(1);
   }
   entries = readAll();
 
-  const art = computeArtifacts(entries);
+  const art = computeArtifacts(entries,{dailyRecords});
 
   fs.mkdirSync(REPORTS_DIR, { recursive: true });
   fs.writeFileSync(CSV_PATH, art.csv, "utf-8");

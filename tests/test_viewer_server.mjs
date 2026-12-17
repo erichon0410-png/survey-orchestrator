@@ -123,16 +123,13 @@ test('status-published session ids can be adopted without legacy sessions discov
   ]);
 });
 
-test('expired adopted sessions are replaced and only the replacement is navigated', async t => {
-  const { url, state } = await fixture(t);
-  state.session = 'survey-session';
-  state.expire = true;
-  const shot = await screenshot(url);
-  assert.equal(shot.response.status, 200);
-  assert.deepEqual(shot.data, PNG);
-  assert.equal(state.creates, 1);
-  const navigations = state.requests.filter(req => req.method === 'POST' && req.url.endsWith('/url'));
-  assert.deepEqual(navigations.map(req => req.url), ['/session/session-1/url']);
+test('expired sessions lose the cached frame and stay cold', async t => {
+  const {url,state}=await fixture(t);
+  state.session='owned';
+  assert.equal((await screenshot(url)).response.status,200);
+  state.expire=true;
+  assert.equal((await screenshot(url)).response.status,503);
+  assert.equal(state.creates,0);
 });
 
 test('undiscoverable active sessions are not overwritten or competed with', async t => {
@@ -145,54 +142,24 @@ test('undiscoverable active sessions are not overwritten or competed with', asyn
   assert.equal(state.session, 'unknown-survey-session');
 });
 
-test('concurrent screenshot polling creates exactly one BiDi-enabled session and returns PNG', async t => {
-  const { url, state } = await fixture(t);
-  const shots = await Promise.all(Array.from({ length: 8 }, () => screenshot(url)));
-  for (const { response, data } of shots) {
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get('content-type'), 'image/png');
-    assert.match(response.headers.get('cache-control'), /no-store/);
-    assert.deepEqual(data, PNG);
-  }
-  assert.equal(state.creates, 1);
-  const capabilities = JSON.parse(state.requests.find(req => req.method === 'POST').body).capabilities.alwaysMatch;
-  assert.equal(capabilities.webSocketUrl, true);
-  assert.equal(capabilities.browserName, 'firefox');
-  assert.deepEqual(capabilities['moz:firefoxOptions'].args, ['-profile', '/config/test-profile']);
+test('concurrent cold screenshots never start or navigate a session', async t => {
+  const {url,state}=await fixture(t);
+  const shots=await Promise.all(Array.from({length:8},()=>screenshot(url)));
+  assert.ok(shots.every(s=>s.response.status===503));
+  assert.ok(state.requests.every(r=>r.method==="GET"));
+  assert.equal(state.creates,0);
 });
 
-test('viewer-created sessions navigate to a visible page before the first screenshot', async t => {
-  const { url, state } = await fixture(t);
-  assert.equal((await screenshot(url)).response.status, 200);
-  const navigation = state.requests.find(req => req.method === 'POST' && req.url === '/session/session-1/url');
-  assert.ok(navigation, 'new session must navigate away from about:blank');
-  const startPage = JSON.parse(navigation.body).url;
-  assert.ok(startPage.startsWith('data:text/html;charset=utf-8,'), 'startup page must be built in and UTF-8');
-  const html = decodeURIComponent(startPage.slice('data:text/html;charset=utf-8,'.length));
-  assert.match(html, /Camoufox Ready/);
-  assert.match(html, /Browser active — waiting for survey navigation/);
-  assert.match(html, /background:\s*#1a1a2e/);
-  assert.deepEqual(state.requests.map(req => `${req.method} ${req.url}`), [
-    'GET /status', 'POST /session', 'POST /session/session-1/url', 'GET /session/session-1/screenshot',
-  ]);
-  await screenshot(url);
-  assert.equal(state.requests.filter(req => req.method === 'POST' && req.url.endsWith('/url')).length, 1,
-    'later screenshots must not reset survey navigation');
-});
-
-test('expired screenshot sessions are recreated once even with concurrent polling', async t => {
-  const { url, state } = await fixture(t);
-  assert.equal((await screenshot(url)).response.status, 200);
-  state.expire = true;
-  const shots = await Promise.all([screenshot(url), screenshot(url), screenshot(url)]);
-  for (const shot of shots) assert.deepEqual(shot.data, PNG);
-  assert.equal(state.creates, 2);
-  const navigations = state.requests.filter(req => req.method === 'POST' && req.url.endsWith('/url'));
-  assert.deepEqual(navigations.map(req => req.url), ['/session/session-1/url', '/session/session-2/url']);
-  assert.equal(navigations[1].body, navigations[0].body, 'replacement session must load the same startup page');
-  const replacementNavigation = state.requests.indexOf(navigations[1]);
-  const replacementScreenshot = state.requests.findIndex(req => req.url === '/session/session-2/screenshot');
-  assert.ok(replacementNavigation < replacementScreenshot, 'replacement must navigate before capture');
+test('fallback is scoped to a confirmed session', async t => {
+  const {url,state}=await fixture(t);
+  state.statusSessionId=true;
+  state.session="one";
+  assert.deepEqual((await screenshot(url)).data,PNG);
+  state.failShot=true;
+  assert.deepEqual((await screenshot(url)).data,PNG);
+  state.session="two";
+  assert.equal((await screenshot(url)).response.status,503);
+  assert.equal(state.creates,0);
 });
 
 test('wd proxy preserves methods, body, query, status, headers and adopts/deletes client sessions', async t => {
@@ -219,8 +186,8 @@ test('wd proxy preserves methods, body, query, status, headers and adopts/delete
   assert.equal(state.requests.at(-1).headers.host, state.webdriverHost, 'Node sends the backend Host including port, not the public viewer Host');
   const deleted = await fetch(`${url}/wd/session/${id}`, { method: 'DELETE' });
   assert.equal(deleted.status, 200);
-  assert.equal((await screenshot(url)).response.status, 200);
-  assert.equal(state.creates, 2);
+  assert.equal((await screenshot(url)).response.status, 503);
+  assert.equal(state.creates, 1);
   assert.ok(state.requests.every(req => !req.url.startsWith('/wd/')), 'strip nginx-compatible public /wd prefix for native geckodriver');
 });
 
@@ -229,6 +196,7 @@ test('unavailable or not-ready geckodriver returns 503 and polling recovers', as
   state.notReady = true;
   assert.equal((await screenshot(url)).response.status, 503);
   state.notReady = false;
+  state.session = "owned";
   assert.equal((await screenshot(url)).response.status, 200);
   driver.closeAllConnections();
   await new Promise(resolve => driver.close(resolve));
@@ -237,9 +205,9 @@ test('unavailable or not-ready geckodriver returns 503 and polling recovers', as
   assert.equal((await fetch(`${url}/`)).status, 200);
 });
 
-test('screenshot errors do not launch replacement sessions unless the id expired', async t => {
+test('screenshot errors before the first frame do not launch sessions', async t => {
   const { url, state } = await fixture(t);
-  await screenshot(url);
+  state.session = "owned";
   state.failShot = true;
   assert.equal((await screenshot(url)).response.status, 503);
   state.failShot = false;
@@ -247,7 +215,7 @@ test('screenshot errors do not launch replacement sessions unless the id expired
   assert.equal((await screenshot(url)).response.status, 503);
   state.malformed = false;
   assert.equal((await screenshot(url)).response.status, 200);
-  assert.equal(state.creates, 1);
+  assert.equal(state.creates, 0);
 });
 
 test('stalled upstream times out instead of hanging screenshot or wd requests', async t => {

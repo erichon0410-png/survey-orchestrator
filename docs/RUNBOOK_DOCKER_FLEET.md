@@ -1,108 +1,58 @@
-# Fleet Docker Compose Operations Runbook
+# Fleet runbook
 
-This runbook documents how to operate the survey automation browser fleet (ports 3013–3017) using Docker Compose and the custom s6-supervised Chromium image (`survey-orchestrator-chromium:latest`).
+Use Node 26, npm and a locally installed Playwright Chromium build. Install locked dependencies with `npm ci --ignore-scripts` and run `npm test`. Browser tests require Chromium in the Playwright cache or PLAYWRIGHT_BROWSERS_PATH. No Docker daemon, provider, account or profile is needed.
 
----
+## Native browser connection
 
-## 1. Fast Toggle (Save RAM / Resume)
+Selecting `--harness native` runs the agent by default. It can click and answer questions. Final submission requires `--authorized` or `SURVEY_AUTHORIZED_AUTOMATION=1`. Authentication and challenges end the attempt.
 
-To save ~2 GB of system RAM when surveys are not actively running, use the convenience toggle scripts from WSL or Windows:
+Before execution, confirm containment with `SURVEY_CREDENTIALS_CONTAINED=1`, specify an owner-approved file with `SURVEY_PROFILE_PATH_3013` and/or `SURVEY_PROFILE_PATH_3014` (shared fallback `SURVEY_PROFILE_PATH`), and explicitly select the provider. For Basalt use `SURVEY_AI_PROVIDER=openai-compatible`, `SURVEY_AI_BASE_URL` pointing at the existing tank v1 endpoint and `SURVEY_MODEL` set to the served model. Use `SURVEY_SKIP_ENV_FILES=1` in a clean environment to exclude unrelated credentials.
 
-```bash
-# In WSL:
-cd ~/workspace/survey-orchestrator   # your repo checkout
-./fleet.sh stop      # Stops all 5 containers -> instantly releases ~2 GB RAM (sessions 100% safe)
-./fleet.sh start     # Starts all 5 containers, clears locks, waits for CDP readiness (~3s)
-./fleet.sh status    # Checks container state, memory footprint, and CDP port responsiveness
-./fleet.sh probe     # Inspects current page titles and URLs via CDP
+The configured portal provides the default dashboard and balance source. A worker can follow links to other portals in its own browser. The native driver honors model navigation decisions even when visible questions remain unanswered. The site can still disable Continue or display validation errors. Final submissions remain subject to the configured domain allowlist.
+
+## Human input
+
+Missing profile details trigger one immediate model retry without an operator request. If the retry also defers, the worker attempts normal advancement using the page’s enabled controls. Explicit consent requests retain the 30-second response window. Final submission still requires authorization.
+
+## Inspection only
+
+With `--read-only` or `--watch`, native mode reads the existing browser sessions through the local viewer on 3013 (Survey Junkie) and 3014 (Swagbucks). The default selection is 3013. Use parallel mode to inspect both. Sessions must already be running. The command does not launch containers, sign in, change tabs, answer questions or submit anything.
+
+```sh
+npm run fleet:start -- --harness native --parallel --read-only
+node scripts/survey_driver.mjs --port 3014 --harness native --watch
 ```
 
-From Windows PowerShell:
-```powershell
-# In PowerShell:
-cd \\wsl$\Ubuntu\home\erich\workspace\survey-orchestrator
-.\fleet.ps1 stop     # Free RAM
-.\fleet.ps1 start    # Resume fleet
-.\fleet.ps1 status   # Check health
+The first command reports once. With `--watch`, the connection checks every 30 seconds for up to 15 minutes. Ctrl-C disconnects the observer. Authentication or a challenge stops inspection of that port. The per-port ownership safeguards apply throughout.
+
+Each summary has `simulated: false` and `read_only: true`. A connected browser may have no tab for the expected site. `viewer_unavailable` means the local viewer could not be reached. `no_active_session` means the viewer has no discoverable browser session. An unavailable port exits with a failure status. No browser failure starts a simulation. This path sends no page data to a provider and records no earnings.
+
+## Explicit offline fixtures
+
+```sh
+node scripts/survey_driver.mjs --port 3014 --harness native --fixture success --max-surveys 1
+SURVEY_HARNESS=native node scripts/deploy_fleet.mjs --single 3013 --fixture currency
+DAILY_TARGET_USD=1 npm run fleet:start -- --harness native --parallel --fixture success --max-surveys 1
 ```
 
----
+The fixture wrapper defaults to 3013 and one attempt. The target defaults to $5 per account. Simulations intercept the fixture URL locally and write only in a fresh temporary directory shown in the JSON summary. Completion below target exits cleanly. Check final_state, quit_reason and credit_verified independently. Ctrl-C requests shutdown of owned workers. Ownership, supervisor startup and repair locks protect against duplicate workers.
 
-## 2. Docker Compose Commands Reference
+## Camoufox integration with Basalt
 
-| Operation | Command | Notes |
-|---|---|---|
-| **Stop Fleet (Free RAM)** | `docker compose stop` | Frees all RAM immediately. State & external volumes remain intact. |
-| **Start Fleet (Resume)** | `docker compose start` | Resumes existing containers in ~2-3 seconds. |
-| **Launch Entire Fleet** | `docker compose up -d` | Starts or creates all 5 browser services |
-| **Restart Fleet Containers** | `docker compose restart` | Graceful restart of container services |
-| **Unload Containers** | `docker compose down` | **DO NOT USE `-v`**. Volumes are external and remain safe. |
-| **Inspect Logs** | `docker logs -f <container_name>` | e.g. `docker logs -f SurveyCompleter-gmail-06` |
+The explicit `camoufox` fixture runs the native agent through the real viewer and geckodriver. It needs the local Docker CLI, the two prebuilt `survey-orchestrator-camoufox-<port>:latest` images, free loopback ports and the already running Basalt service on tank. Set `BASALT_TEST_URL` to the tank Tailscale HTTP base URL on port 8091 ending in `/v1`. On OrbStack set `DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock` if the default socket is absent. The test sends the local study and synthetic facts to Qwen. It never loads a model or changes Basalt settings.
 
----
+```sh
+node scripts/survey_driver.mjs --harness native --port 3013 --fixture camoufox --authorized --max-surveys 1
+node scripts/survey_driver.mjs --harness native --port 3014 --fixture camoufox --authorized --max-surveys 1
+npm run fleet:start -- --harness native --parallel --fixture camoufox --authorized --max-surveys 1
+```
 
-## 3. Safety Invariants & Profile Persistence
+Each command starts fresh disposable containers, binds only the viewer on loopback, uses a memory-backed browser profile and removes its containers on exit. Leave existing fleet sessions alone if the ports are occupied. This route accepts one attempt per port. It requires `--authorized` and uses the fixed model with no fallback. The worker checks the unique local study URL before running and sends no account data. The study server checks both POST bodies and generates a new receipt. Each `proof` event contains model call IDs, trusted browser events, form submissions and independent balance and ledger readings. All test balances and markers are tagged simulated. See the [recorded CLI evidence](audit/2026-12-16/camoufox-cli.json).
 
-> [!CAUTION]
-> **NEVER run `docker compose down -v` or `docker volume rm` on fleet volumes.**
-> All 5 browser profile directories (`/config/.config/chromium`) live inside persistent Docker named volumes:
-> - `moneyprinterturbo-gmail_mpt-gmail-03-config` (Port 3013 / `browser-03`)
-> - `moneyprinterturbo-gmail_mpt-gmail-04-config` (Port 3014 / `browser-04`)
-> - `moneyprinterturbo-gmail_mpt-gmail-05-config` (Port 3015 / `browser-05`)
-> - `moneyprinterturbo-gmail_mpt-gmail-06-config` (Port 3016 / `browser-06`)
-> - `moneyprinterturbo-gmail_mpt-gmail-07-config` (Port 3017 / `browser-07`)
-> In `docker-compose.yml`, each volume is configured with `external: true`.
+## Controller inventory and migration
 
----
+DSH is the default. The supervisor launcher starts the resident supervisor unless native mode is selected. It reuses a verified running supervisor. The presence entry point targets 3014. The standalone loop, Playwright driver and System 1 runner entry points are available again. Neither disabled autostart script was changed.
 
-## 4. Host Reboot Behavior & Recovery
+The supervisor serializes startup and repairs. The shared restart history limits attempts to four per hour per port. Confirm credential containment and profile review before external use.
 
-### What happens when the computer restarts:
-1. Docker Desktop boots (configured with `AutoStart: true` and Windows HKCU Run startup entry).
-2. Because every service in `docker-compose.yml` specifies `restart: unless-stopped`:
-   - If containers were **running** before reboot, Docker starts them back up automatically.
-   - If containers were **stopped** via `./fleet.sh stop` or `docker compose stop` before reboot, Docker honors the explicit stop and leaves them stopped (preserving your RAM until you run `./fleet.sh start`).
-3. Inside each container upon startup:
-   - s6-overlay boots Wayland (`labwc`) and Nginx.
-   - Nginx listens on port 3000 (mapped to host `3013..3017`) and reverse-proxies `/cdp/` to `127.0.0.1:9222`.
-   - s6 service `svc-chromium` detects `/config/.XDG/wayland-0`, clears stale `Singleton*` locks, and launches Chromium with `--remote-debugging-port=9222`.
-   - If Chromium ever crashes during an autonomous run, s6 automatically cleans locks and relaunches it in <1 second.
-
----
-
-## 5. Converted Fleet Status
-
-All 5 browser containers are managed under Docker Compose:
-
-| Service | Container Name | Host Port | Target Platform / Login Baseline | External Volume Name |
-|---|---|---|---|---|
-| `browser-03` | `SurveyCompleter-gmail-03` | 3013 | Opinion Outpost | `moneyprinterturbo-gmail_mpt-gmail-03-config` |
-| `browser-04` | `SurveyCompleter-gmail-04` | 3014 | Swagbucks | `moneyprinterturbo-gmail_mpt-gmail-04-config` |
-| `browser-05` | `SurveyCompleter-gmail-05` | 3015 | Eureka | `moneyprinterturbo-gmail_mpt-gmail-05-config` |
-| `browser-06` | `SurveyCompleter-gmail-06` | 3016 | SurveyJunkie | `moneyprinterturbo-gmail_mpt-gmail-06-config` |
-| `browser-07` | `SurveyCompleter-gmail-07` | 3017 | Swagbucks | `moneyprinterturbo-gmail_mpt-gmail-07-config` |
-
----
-
-## 6. Daily 07:00 AM Automated Startup Architecture
-
-To guarantee the entire Docker Compose fleet turns on every morning at 7:00 AM (even after being shut down the previous night to reclaim RAM), four synchronized layers ensure deterministic execution:
-
-### Layer 1: Windows Task Scheduler (`\Survey Fleet Morning Startup`)
-- **Trigger**: Daily at 07:00 AM America/New_York.
-- **Power Policy**: `WakeToRun = True` (wakes the host machine if sleeping/suspended).
-- **Command**: `wsl.exe -d Ubuntu -e bash -lc "<WSL repo path>/scripts/morning_trigger.sh"` (point it at your checkout, e.g. `/home/<you>/workspace/survey-orchestrator`)
-
-### Layer 2: WSL System Cron (`cron.service`)
-- **Schedule**: `0 7 * * *` in user `erich` crontab.
-- **Script**: Invokes [`scripts/morning_trigger.sh`](../scripts/morning_trigger.sh).
-
-### Layer 3: Unified Entrypoint ([`scripts/morning_trigger.sh`](../scripts/morning_trigger.sh))
-- Executes `./fleet.sh start` to spin up `docker compose up -d` and verify all 5 CDP endpoints are online (HTTP 200).
-- Executes `./scripts/start_supervisor.sh` using `setsid` so the supervisor daemon detaches cleanly.
-- Logs full startup telemetry to [`logs/morning_trigger.log`](../logs/morning_trigger.log).
-
-### Layer 4: Self-Healing Orchestrator Code (`orchestrator.js` & `fleet_supervisor.mjs`)
-- `ensureFleetRunning()` is called at the beginning of `deployAll()`, `checkFleetHealth()`, and `fleet_supervisor.mjs:tick()`.
-- If any container is stopped or CDP is unreachable, Docker Compose is automatically brought up and polled for readiness before any agents are launched.
-- Supervisor daemon ignores `SIGHUP` to prevent termination when parent scripts exit.
+The tracked entry-point search covered scripts, package scripts, tests, HANDOFF and historical design docs. No external scheduler migration or live parity is verified. Keep the untracked Camoufox compose deployment unchanged. Playwright remains required by the typed-control and multi-context tests and the standalone fixture itself. Never enable automatic starts. No release to real accounts is approved.

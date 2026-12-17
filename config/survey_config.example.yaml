@@ -100,4 +100,4 @@ platforms:
 
   eureka:
     url: https://eurekasurveys.com/surveys
-    notes: "Port 3015. Migrated from PrimeOpinion to Eureka on 2026-09-10; login erichong0410@gmail.com; displays USD balance directly."
+    notes: "Port 3015. Migrated from PrimeOpinion to Eureka on 2026-09-10; login account@example.invalid; displays USD balance directly."

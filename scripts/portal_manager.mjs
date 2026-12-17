@@ -1,10 +1,12 @@
 // scripts/portal_manager.mjs — Dedicated Reward Portal Controller
+import { sites } from "./sites.mjs";
+import { isDashboardPage } from "./survey_page_state.mjs";
 import { findDashboardAction } from "./dashboard_launcher.mjs";
 import { isPortalDomain } from "./system1_runner.mjs";
 
 export class PortalManager {
   constructor(options = {}) {
-    this.portalHost = options.portalHost || "swagbucks.com";
+    this.portalHost = options.portalHost || sites[options.port ?? 3014].domain;
   }
 
   /**
@@ -23,8 +25,8 @@ export class PortalManager {
 
     try {
       const u = new URL(url);
-      const pathname = u.pathname.replace(/\/+$/, "").toLowerCase();
-      if (pathname === "" || pathname === "/home" || pathname === "/surveys" || pathname === "/dashboard" || text.includes("daily bonus") || text.includes("answer surveys and earn")) {
+      if (u.hostname!==this.portalHost && !u.hostname.endsWith("."+this.portalHost)) return "UNKNOWN";
+      if (isDashboardPage({url}) || text.includes("daily bonus") || text.includes("answer surveys and earn")) {
         return "DASHBOARD";
       }
     } catch {}

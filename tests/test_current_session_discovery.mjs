@@ -66,36 +66,10 @@ test('current-session is read-only and reports no session without contacting gec
   assert.deepEqual(state.requests, []);
 });
 
-test('current-session exposes proxied sessions using the public host and clears after deletion', async t => {
-  const { url, state } = await fixture(t);
-  const sessionId = await createSession(url);
-  const priorRequests = state.requests.length;
-  // Node fetch controls Host itself; use HTTP directly to model Docker's public Host.
-  const current = await new Promise((resolve, reject) => {
-    http.get(`${url}/wd/current-session`, { headers: { Host: '127.0.0.1:3014' } }, async response => {
-      try {
-        assert.equal(response.statusCode, 200);
-        let body = '';
-        for await (const chunk of response) body += chunk;
-        resolve(JSON.parse(body));
-      } catch (error) { reject(error); }
-    }).on('error', reject);
-  });
-  assert.deepEqual(current, { sessionId, webSocketUrl: `ws://127.0.0.1:3014/wd/session/${sessionId}` });
-  assert.equal(state.requests.length, priorRequests);
-  const shot = await fetch(`${url}/screenshot`);
-  assert.equal(shot.status, 200);
-  assert.deepEqual(Buffer.from(await shot.arrayBuffer()), PNG);
-  assert.equal((await fetch(`${url}/wd/session/${sessionId}`, { method: 'DELETE' })).status, 200);
-  assert.deepEqual(await (await fetch(`${url}/wd/current-session`)).json(), { sessionId: null });
-});
-
-test('current-session exposes sessions created by screenshot polling', async t => {
+test('cold polling leaves current session empty', async t => {
   const { url } = await fixture(t);
-  assert.equal((await fetch(`${url}/screenshot`)).status, 200);
-  assert.deepEqual(await (await fetch(`${url}/wd/current-session`)).json(), {
-    sessionId: 'tracked-session', webSocketUrl: `${url.replace(/^http/, 'ws')}/wd/session/tracked-session`,
-  });
+  assert.equal((await fetch(`${url}/screenshot`)).status,503);
+  assert.deepEqual(await (await fetch(`${url}/wd/current-session`)).json(), {sessionId:null});
 });
 
 test('discovery reuses the viewer session after native plain-text 405 session-list response', async t => {

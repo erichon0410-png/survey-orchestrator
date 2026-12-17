@@ -1,3 +1,4 @@
+import { classifyPageState } from "./page_state_classifier.mjs";
 // scripts/harvest_controls.mjs — System 1 Fast Control Harvester
 //
 // In-page atomic control harvesting inspired by jev-ultrafast/snapshot.js.
@@ -6,6 +7,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { browserActions } from "./bidi_control.mjs";
+import { discoverInteractions } from "./adaptive_harvest.mjs";
 import { collectQuestionGroups } from "./control_metadata.mjs";
 import { isDashboardPage } from "./survey_page_state.mjs";
 
@@ -13,7 +15,7 @@ import { isDashboardPage } from "./survey_page_state.mjs";
  * Returns a standalone JavaScript snippet that extracts actionable visible controls
  * directly in the browser context.
  */
-export function getHarvestScript() {
+export function getHarvestScript({ explore = false } = {}) {
   return `(() => {
   const elements = Array.from(document.querySelectorAll("a, button, input, select, textarea, [role]"));
   const visibleControls = [];
@@ -83,6 +85,37 @@ export function getHarvestScript() {
     return tag;
   }
 
+  const isBoxVis = el => {
+    if (!el) return false;
+    const s = window.getComputedStyle(el);
+    if (s.display === "none" || s.visibility === "hidden" || s.opacity === "0") return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const dialogSet = new Set(
+    Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')).filter(isBoxVis)
+  );
+  if (dialogSet.size === 0 && typeof document.elementFromPoint === "function" && innerWidth > 0 && innerHeight > 0) {
+    for (const py of [Math.floor(innerHeight / 2), Math.floor(innerHeight * 0.35)]) {
+      let cur = document.elementFromPoint(Math.floor(innerWidth / 2), py);
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (!cur.matches("header, nav, main, [role='navigation']") && !cur.querySelector("header, nav, [role='navigation']")) {
+          const s = window.getComputedStyle(cur);
+          const r = cur.getBoundingClientRect();
+          const btns = cur.querySelectorAll("button, a, input[type='submit'], input[type='button'], [role='button']").length;
+          const isOverlayPos = s.position === "fixed" || (s.position === "absolute" && parseInt(s.zIndex, 10) >= 10);
+          if (isOverlayPos && isBoxVis(cur) && r.width >= 180 && r.height >= 80 && btns >= 1 && btns <= 10) {
+            dialogSet.add(cur);
+            break;
+          }
+        }
+        cur = cur.parentElement;
+      }
+      if (dialogSet.size > 0) break;
+    }
+  }
+  const dialogEls = Array.from(dialogSet);
+
   for (const el of elements) {
     const tag = el.tagName.toLowerCase();
     const type = (el.type || "").toLowerCase();
@@ -122,12 +155,14 @@ export function getHarvestScript() {
     const role = getRole(el);
     if (role === "hidden") continue;
 
-    const label = getLabel(el);
+    const surveyCard = tag === "a" && el.pathname === "/survey-click/v2" && el.origin === location.origin
+      ? el.closest('[class*="surveyCardWrapper"]') : null;
+    const label = surveyCard ? surveyCard.innerText.trim().slice(0,120) : getLabel(el);
     const checked = !!el.checked || el.getAttribute("aria-checked") === "true" || (typeof el.className === "string" && (el.className.includes("answerClick") || el.className.includes("cf-selected") || el.className.includes("answer--click")));
     const value = el.value || "";
     const disabled = el.disabled || el.getAttribute("aria-disabled") === "true";
     const clsStr = typeof el.className === "string" ? el.className.trim() : (typeof el.className?.baseVal === "string" ? el.className.baseVal.trim() : "");
-    const isBack = /\\b(back|prev|previous)\\b/i.test(label) || /\\b(back|prev)\\b/i.test(clsStr) || label === "<" || /back/i.test(el.id || "");
+    const isBack = /\\b(back|prev|previous)\\b/i.test(label) || /\\b(back|prev)\\b/i.test(clsStr) || label === "<" || /(?:^|[-_])(back|prev|previous)(?:[-_]|$)/i.test(el.id || "");
     const headerEl = el.closest("header, nav, #header, #sbHeader, [role='navigation'], .sb-header, .site-header, .main-nav");
     const isInHeaderOrNav = !!headerEl && !['BODY', 'HTML', 'MAIN'].includes(headerEl.tagName) && !headerEl.className?.includes?.('without-');
     const isButtonLike = role === "button" || tag === "button" || (tag === "input" && (type === "submit" || type === "button")) || role === "link" || tag === "a";
@@ -142,7 +177,7 @@ export function getHarvestScript() {
     // rather than emitting backspace characters into the page-side script.
     const isAuthSocialLogin = /\\bcontinue with (google|facebook|apple|twitter|microsoft|email)\\b/i.test(label) ||
       /^(log[ -]?in|sign[ -]?(in|up)|join swagbucks|create (an? )?account)\\b/i.test(label) ||
-      authAncestors.some(ancestor => /\\b(login|signin|auth|oauth|account|singleSignOnBox|appleid-signin)\\b/i.test(
+      authAncestors.some(ancestor => /\\b(login|signin|auth|oauth|singleSignOnBox|appleid-signin)\\b/i.test(
         (ancestor.id || "") + " " + (typeof ancestor.className === "string" ? ancestor.className : "")
       ));
     const isSubmitOrNext = isButtonLike && isNotOptionOrInput && !isBack && !isInHeaderOrNav && !isAuthSocialLogin && (
@@ -150,7 +185,7 @@ export function getHarvestScript() {
       /^[➔→>»▶\\s]+$/.test(label) ||
       /\\b(next|continue|arrow|submit|forward|agree|accept|start|begin)\\b/i.test(clsStr) ||
       /\\b(next|continue|submit|forward|agree|accept|start|begin)\\b/i.test(el.id || "") ||
-      (type === "submit" && !/^(shop|search|earn|menu|cancel|close|help|support|faq|more)$/i.test(label.trim()))
+      (type === "submit" && (el.form || el.getAttribute("type") === "submit") && !/^(chat|shop|search|earn|menu|cancel|close|help|support|faq|more)$/i.test(label.trim()))
     );
 
     const safeId = el.id ? (window.CSS && CSS.escape ? "#" + CSS.escape(el.id) : '[id="' + el.id.replace(/"/g, '\\"') + '"]') : "";
@@ -161,6 +196,18 @@ export function getHarvestScript() {
     const x = Math.round(rect.left + rect.width / 2);
     const y = Math.round(rect.top + rect.height / 2);
 
+    // Covered dashboard buttons must not outrank a modal's disabled Next.
+    let obscured = false;
+    if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && document.elementFromPoint) {
+      const hit = document.elementFromPoint(x, y);
+      if (hit && !el.contains(hit) && !hit.contains(el) &&
+          !(el.labels && Array.from(el.labels).some(l => l === hit || l.contains(hit)))) {
+        obscured = true;
+      }
+      if (isSubmitOrNext && hit && !el.contains(hit) && !disabled) continue;
+    }
+    const inDialog = dialogEls.some(d => d.contains(el));
+    const inNav = isInHeaderOrNav || !!el.closest("footer");
     const control = {
       role,
       label,
@@ -177,8 +224,13 @@ export function getHarvestScript() {
       isCenter: true,
       checked,
       value,
+      className: clsStr,
       selector: elSelector,
       isSubmitOrNext,
+      ...(inDialog ? { inDialog: true } : {}),
+      ...(inNav ? { inNav: true } : {}),
+      ...(obscured ? { obscured: true } : {}),
+      ...(surveyCard ? { surveyCardLink:true } : {}),
       disabled: !!disabled,
     };
     visibleControls.push(control);
@@ -200,13 +252,40 @@ export function getHarvestScript() {
   const questionGroups = (${collectQuestionGroups.toString()})(controlElements, visibleControls, getLabel, extractQuestion);
   const consentCheckboxes = visibleControls.filter(c => c.widgetType === "checkbox" && !c.disabled && /consent|terms|privacy|agree|certify|confirm/i.test(c.label || ""));
 
+  const activeDialogs = dialogEls.map(d => {
+    const r = d.getBoundingClientRect();
+    return {
+      role: d.getAttribute("role") || d.tagName.toLowerCase(),
+      text: (d.innerText || d.textContent || "").trim().slice(0, 2000),
+      x: Math.round(r.left + r.width / 2),
+      y: Math.round(r.top + r.height / 2),
+      w: Math.round(r.width),
+      h: Math.round(r.height),
+    };
+  });
+
+  ${explore ? `visibleControls.push(...(${discoverInteractions.toString()})(dialogEls));` : ""}
+  const scroll = {
+    x: Math.round(window.scrollX || 0),
+    y: Math.round(window.scrollY || 0),
+    containers: Array.from(document.querySelectorAll("*"))
+      .filter(e => e.scrollHeight > e.clientHeight + 5 && (e.scrollTop > 0 || ["auto", "scroll"].includes(getComputedStyle(e).overflowY)))
+      .slice(0, 12)
+      .map(e => Math.round(e.scrollTop || 0)),
+  };
   const snapshot = {
     url: location.href,
+    title: document.title,
+    bodyText: (document.body?.innerText || "").slice(0, 12000),
+    challenge: !!document.querySelector?.('iframe[src*="captcha"]'),
+    login: !!document.querySelector?.('input[type="password"]'),
     isConsentPage: /[/]consent[/]/i.test(location.href),
     question: extractQuestion(),
     controls: visibleControls,
+    activeDialogs,
     questionGroups,
     consentCheckboxes,
+    scroll,
     diagnostics: { ...diagnostics, visibleCount: visibleControls.length, questionGroupCount: questionGroups.length }
   };
   // Options, matrix rows and consent lists reuse controls in memory. Firefox BiDi
@@ -223,12 +302,12 @@ export function getHarvestScript() {
  * Returns a raw snapshot compatible with harvestControls' readiness/formatting.
  * @param {{evaluate: Function, contexts: Array}} options
  */
-export async function harvestMultiContext({ evaluate, contexts }) {
-  const merged = { controls: [], questionGroups: [], consentCheckboxes: [],
-    question: '', url: '', isConsentPage: false,
+export async function harvestMultiContext({ evaluate, contexts, explore = false }) {
+  const merged = { controls: [], activeDialogs: [], questionGroups: [], consentCheckboxes: [],
+    question: '', url: '', title: '', bodyText: '', isConsentPage: false, scroll: [],
     diagnostics: { readyState: 'complete', candidateCount: 0, nativeFieldCount: 0,
       iframeCount: 0, contextCount: contexts.length, failedContexts: [] } };
-  const script = getHarvestScript();
+  const script = getHarvestScript({ explore });
   const tag = (unit, contextId) => {
     const tagged = { ...unit, sourceContextId: contextId };
     if (Array.isArray(unit.options)) tagged.options = unit.options.map(option => tag(option, contextId));
@@ -236,14 +315,22 @@ export async function harvestMultiContext({ evaluate, contexts }) {
     if (unit.control) tagged.control = tag(unit.control, contextId);
     return tagged;
   };
+  const texts = [];
   for (const { contextId } of contexts) {
     try {
       const raw = await evaluate(script, contextId);
       const controls = Array.isArray(raw) ? raw : (raw?.controls || []);
       merged.controls.push(...controls.map(control => tag(control, contextId)));
+      merged.activeDialogs.push(...(raw?.activeDialogs || []).map(dialog => tag(dialog, contextId)));
       merged.questionGroups.push(...(raw?.questionGroups || []).map(group => tag(group, contextId)));
       merged.consentCheckboxes.push(...(raw?.consentCheckboxes || []).map(control => tag(control, contextId)));
+      if (raw?.scroll) merged.scroll.push({ contextId, ...raw.scroll });
+      const stateHere = classifyPageState(raw,raw || {});
+      if (stateHere.category === "challenge") return raw;
+      if (stateHere.stop) merged.terminal = raw;
       merged.url ||= raw?.url || '';
+      merged.title ||= raw?.title || '';
+      if (raw?.bodyText) texts.push(raw.bodyText);
       merged.question ||= raw?.question || '';
       merged.isConsentPage ||= raw?.isConsentPage === true;
       for (const [key, value] of Object.entries(raw?.diagnostics || {})) {
@@ -262,7 +349,8 @@ export async function harvestMultiContext({ evaluate, contexts }) {
       merged.diagnostics.failedContexts.push({ contextId, reason });
     }
   }
-  return merged;
+  merged.bodyText = texts.join('\n').slice(0, 12000);
+  return merged.terminal || merged;
 }
 
 /**
@@ -328,6 +416,7 @@ export async function harvestControls(client, options = {}) {
     // is being retried. Dashboard links are not a recovered questionnaire.
     const isDashboard = isDashboardPage({ url });
     const isNotice = !isDashboard && !groups.length && /note|notice|reward|important|delay|terms|agree/i.test(typeof raw?.question === 'string' ? raw.question : '');
+    if (classifyPageState(raw, raw || {}).stop) break;
     harvestReady = !isDashboard && controls.length > 0 && (!isPrescreener || groups.length > 0 || isNotice);
     if (!harvestReady || attempt > 1) {
       const state = isDashboard ? 'dashboard_return'
@@ -349,28 +438,36 @@ export async function harvestControls(client, options = {}) {
     (c.tag === "input" && (c.type === "submit" || c.type === "button")) ||
     (c.tag === "a" && (/(?:btn|button)/i.test(c.selector || "") || c.role === "button"))
   );
-  const nextButton = controls.find((c) => c.isSubmitOrNext && !c.disabled && isRealButton(c)) ||
-                     controls.find((c) => c.isSubmitOrNext && isRealButton(c)) ||
-                     controls.find((c) => c.isSubmitOrNext && !c.disabled) || null;
+  const visibleButtons = controls.filter(c => !c.obscured);
+  const pool = visibleButtons.length ? visibleButtons : controls;
+  const dialogPool = pool.filter(c => c.inDialog);
+  const pickNext = list => list.find((c) => c.isSubmitOrNext && !c.disabled && isRealButton(c)) ||
+                         list.find((c) => c.isSubmitOrNext && isRealButton(c)) ||
+                         list.find((c) => c.isSubmitOrNext && !c.disabled) || null;
+  const nextButton = raw?.activeDialogs?.length ? pickNext(dialogPool) : pickNext(pool);
   const radios = controls.filter((c) => c.role === "radio");
   const checkboxes = controls.filter((c) => c.role === "checkbox");
   const inputs = controls.filter((c) => c.role === "textbox");
+  const activeDialogs = Array.isArray(raw?.activeDialogs) ? raw.activeDialogs : [];
   const questionGroups = Array.isArray(raw?.questionGroups) ? raw.questionGroups : [];
   const consentCheckboxes = Array.isArray(raw?.consentCheckboxes) ? raw.consentCheckboxes : [];
   const table = formatControlsTable(controls);
 
   return {
     question,
+    title:raw?.title, bodyText:raw?.bodyText, challenge:raw?.challenge, login:raw?.login,
     url,
     isConsentPage: raw?.isConsentPage === true,
     pageState: isDashboardPage({ url }) ? 'dashboard' : harvestReady ? 'ready' : 'unready',
     controls,
+    activeDialogs,
     nextButton,
     radios,
     checkboxes,
     inputs,
     questionGroups,
     consentCheckboxes,
+    scroll: raw?.scroll ?? null,
     totalCount: controls.length,
     diagnostics: raw?.diagnostics ?? null,
     harvestAttempts,

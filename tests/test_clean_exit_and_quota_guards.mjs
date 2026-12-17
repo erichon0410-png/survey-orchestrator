@@ -1,3 +1,4 @@
+import "./lib/isolated_data.mjs";
 // tests/test_clean_exit_and_quota_guards.mjs — Comprehensive verification of
 // clean exiting, quota preservation, idle timeout termination, and stop/status controls.
 
@@ -48,17 +49,18 @@ console.log("\n[Test 1] detectUsageLimit pattern matching...");
   const rateLimitMsg = "rate_limit_exceeded: please slow down requests or wait for reset.";
   const normalTurn = "I have clicked on the radio button with label 'Yes' and submitted the page.";
 
-  const hitRes = detectUsageLimit(hitLimitMsg);
+  assert.equal(detectUsageLimit(forbidden403),null);
+  const hitRes = detectUsageLimit(hitLimitMsg,"provider_response");
   assert.ok(hitRes && hitRes.hit === true);
   assert.strictEqual(hitRes.retryAt, "5:30 PM");
 
-  const quotaRes = detectUsageLimit(insufficientQuota);
+  const quotaRes = detectUsageLimit(insufficientQuota,"provider_response");
   assert.ok(quotaRes && quotaRes.hit === true);
 
-  const forbiddenRes = detectUsageLimit(forbidden403);
+  const forbiddenRes = detectUsageLimit(forbidden403,"provider_response");
   assert.ok(forbiddenRes && forbiddenRes.hit === true);
 
-  const rateLimitRes = detectUsageLimit(rateLimitMsg);
+  const rateLimitRes = detectUsageLimit(rateLimitMsg,"provider_response");
   assert.ok(rateLimitRes && rateLimitRes.hit === true);
 
   assert.strictEqual(detectUsageLimit(normalTurn), null);
@@ -81,15 +83,15 @@ console.log("\n[Test 2] writeFleetUsageLimitMarker...");
     ts: new Date().toISOString(),
     port: 3014,
     type: "usage_limit_exhausted",
-    reason: "403_forbidden",
+    reason:"provider_quota", source:"provider_response",scope:"fleet",provider:"fixture",expires_at:new Date(Date.now()+60000).toISOString(),
     detail: "403 Forbidden: quota exceeded",
   };
   fs.writeFileSync(markerPath, JSON.stringify(sampleMarker, null, 2) + "\n", "utf-8");
 
   // Check supervisor's checkFleetUsageLimit on this directory
-  const limitCheck = checkFleetUsageLimit(testDir);
+  const limitCheck = checkFleetUsageLimit(testDir,"fixture");
   assert.strictEqual(limitCheck.exhausted, true);
-  assert.strictEqual(limitCheck.detail, "403 Forbidden: quota exceeded");
+  assert.strictEqual(limitCheck.detail, "provider_quota");
 
   const emptyDir = path.join(os.tmpdir(), "test_empty_marker_" + Date.now());
   fs.mkdirSync(emptyDir, { recursive: true });
@@ -117,7 +119,7 @@ console.log("\n[Test 3] getLastEarningsTime distinguishes earnings from progress
   // Write log entries: start, then survey_done earning, then spam of progress notes
   const lines = [
     JSON.stringify({ ts: tStart, port, event: "start" }),
-    JSON.stringify({ ts: tEarned, port, event: "survey_done", payout_usd: 1.25, title: "Consumer Habits" }),
+    JSON.stringify({ ts: tEarned, port, event: "survey_done", verified:true, payout_usd: 1.25, title: "Consumer Habits" }),
     JSON.stringify({ ts: tProgress, port, event: "progress", note: "driver: turn 30 ended without target" }),
     JSON.stringify({ ts: tProgress, port, event: "progress", note: "driver: turn 31 ended without target" }),
   ];
@@ -231,9 +233,14 @@ console.log("\n[Test 6] stopFleet and getFleetStatus CLI helpers...");
 
   // Status must also be offline: the real inspector can connect to live canaries.
   const originalExecSync = childProcess.execSync;
+  const originalExecFileSync = childProcess.execFileSync;
+  const inspected = [];
+  childProcess.execFileSync = (command, args) => {
+    inspected.push([command, args[0], args.at(-1)]);
+    return "false";
+  };
   childProcess.execSync = command => {
     if (command === "ps -eo pid,args") return "";
-    if (command.startsWith("docker inspect ")) return "false";
     throw new Error(`Unexpected external command in unit test: ${command}`);
   };
   syncBuiltinESMExports();
@@ -241,11 +248,13 @@ console.log("\n[Test 6] stopFleet and getFleetStatus CLI helpers...");
   try { status = await getFleetStatus(); }
   finally {
     childProcess.execSync = originalExecSync;
+    childProcess.execFileSync = originalExecFileSync;
     syncBuiltinESMExports();
   }
   assert.strictEqual(typeof status.ts, "string");
   assert.strictEqual(Array.isArray(status.ports), true);
-  assert.strictEqual(status.ports.length, 5);
+  assert.deepStrictEqual(inspected, [["docker","inspect","SurveyCompleter-gmail-03"], ["docker","inspect","SurveyCompleter-gmail-04"]]);
+  assert.deepStrictEqual(status.ports.map(p => p.port), [3013,3014]);
   for (const portStatus of status.ports) {
     assert.strictEqual(typeof portStatus.bidiAlive, "boolean", `Port ${portStatus.port} must report BiDi connectivity`);
     assert.strictEqual(Object.hasOwn(portStatus, "cdpAlive"), false, "Status must not report legacy CDP connectivity");

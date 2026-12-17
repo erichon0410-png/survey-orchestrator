@@ -13,6 +13,7 @@
 //
 // CLI: node scripts/cdp_readonly.mjs <port> [--host 127.0.0.1] [--preferred-hosts a.com,b.com] [--max-text 6000]
 
+import { dataPaths } from "./data_paths.mjs";
 import fs, { writeSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,8 +41,7 @@ export function webdriverBase(port, options = {}) {
 }
 function sessionRecordPath(port, options = {}) {
   if (options.sessionFile === null) return null;
-  return options.sessionFile || path.join(process.env.SURVEY_ROOT ||
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), "logs", `bidi_session_${port}.json`);
+  return options.sessionFile || path.join(dataPaths().logs, `bidi_session_${port}.json`);
 }
 function readSessionRecord(port, options) {
   const file = sessionRecordPath(port, options);
@@ -261,8 +261,8 @@ export function isPageContext(target) {
 }
 
 /** Titles are not present in getTree, but driver liveness/selection still requires them. */
-export async function bidiPageTargets(bidi) {
-  const targets = (await bidi.targets()).filter(isPageContext);
+export async function bidiPageTargets(bidi, tree) {
+  const targets = (tree ?? await bidi.targets()).filter(t => !t.parent && isPageContext(t));
   return Promise.all(targets.map(async target => ({
     ...target, type: "page", id: target.context,
     title: target.title ?? await bidi.evaluate("document.title", target.context).catch(() => ""),

@@ -1,3 +1,4 @@
+import {logs} from "./lib/isolated_data.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,12 +26,9 @@ try {
   else process.env.BROWSER_INSTANCE_ID = savedInstanceId;
 }
 
-// 1. Check 3/2 split PORT_TO_PLATFORM
+assert.deepEqual(Object.keys(PORT_TO_PLATFORM), ["3013", "3014"]);
 assert.equal(PORT_TO_PLATFORM[3013], "surveyjunkie", "Port 3013 must map to surveyjunkie");
 assert.equal(PORT_TO_PLATFORM[3014], "swagbucks", "Port 3014 must map to swagbucks");
-assert.equal(PORT_TO_PLATFORM[3015], "surveyjunkie", "Port 3015 must map to surveyjunkie");
-assert.equal(PORT_TO_PLATFORM[3016], "surveyjunkie", "Port 3016 must map to surveyjunkie");
-assert.equal(PORT_TO_PLATFORM[3017], "swagbucks", "Port 3017 must map to swagbucks");
 
 // 2. Test preparePrompt for port 3013
 const rawPrompt = fs.readFileSync("prompts/survey_agent_prompt.txt", "utf8");
@@ -48,27 +46,22 @@ assert.ok(prepared3013.includes("=== TAB HYGIENE & STRICT 3-TAB CEILING ==="), "
 assert.ok(prepared3013.includes("Maximum 3 tabs open"), "Must specify max 3 tabs ceiling");
 assert.ok(!prepared3013.includes("SB reward cards"), "3013 prompt must not list Swagbucks launch selectors");
 
-// 3. Test preparePrompt for port 3017
-const prepared3017 = preparePrompt({ rawPrompt, port: 3017 });
-assert.ok(prepared3017.includes("driver process owns the BiDi connection for port 3017"), "Must bind BiDi ownership to port 3017");
-assert.ok(prepared3017.includes("bidi.targets()"), "Must expose actual BiDi method discovery");
-assert.ok(prepared3017.includes("SURVEY_BIDI_RPC_URL"), "Must expose callable driver binding");
-assert.ok(!/browser_session|browser_tabs|browser_page|\/cdp\/json|new WebSocket/.test(prepared3017), "Must not advertise obsolete browser tools or raw access");
-assert.ok(prepared3017.includes("Start Survey"), "Must include Swagbucks Start Survey selector");
-assert.ok(prepared3017.includes("Issue B Resolution"), "Must include Issue B resolution instructions");
-assert.ok(!prepared3017.includes("or survey card"), "3017 prompt must not list SurveyJunkie launch selectors");
+// 3. Test preparePrompt for port 3014
+const prepared3014 = preparePrompt({ rawPrompt, port: 3014 });
+assert.ok(prepared3014.includes("driver process owns the BiDi connection for port 3014"), "Must bind BiDi ownership to port 3014");
+assert.ok(prepared3014.includes("bidi.targets()"), "Must expose actual BiDi method discovery");
+assert.ok(prepared3014.includes("SURVEY_BIDI_RPC_URL"), "Must expose callable driver binding");
+assert.ok(!/browser_session|browser_tabs|browser_page|\/cdp\/json|new WebSocket/.test(prepared3014), "Must not advertise obsolete browser tools or raw access");
+assert.ok(prepared3014.includes("Start Survey"), "Must include Swagbucks Start Survey selector");
+assert.ok(prepared3014.includes("Issue B Resolution"), "Must include Issue B resolution instructions");
+assert.ok(!prepared3014.includes("or survey card"), "3014 prompt must not list SurveyJunkie launch selectors");
 
 // 4. Test buildNudgePrompt
 const nudge3013 = buildNudgePrompt(3013);
 assert.ok(nudge3013.includes("Port 3013"), "Nudge must mention Port 3013");
 assert.ok(nudge3013.includes("driver-owned BiDi"), "Nudge must carry the driver-owned binding");
 assert.ok(!nudge3013.includes("/cdp/json"), "Nudge must not carry a legacy endpoint");
-assert.ok(nudge3013.includes("NEVER connect to other ports (3014, 3015, 3016, 3017)"), "Nudge must reinforce isolation");
-
-const nudge3015 = buildNudgePrompt(3015);
-assert.ok(nudge3015.includes("Port 3015"), "Nudge must mention Port 3015");
-assert.ok(nudge3015.includes("NEVER connect to other ports (3013, 3014, 3016, 3017)"), "Port 3015 must exclude itself");
-assert.ok(!nudge3015.includes("NEVER connect to port 3015"), "Port 3015 must not ban itself");
+assert.ok(nudge3013.includes("NEVER connect to other ports (3014)"), "Nudge must reinforce isolation");
 
 // 5. Test tab pruning against an in-memory BiDi transport, never the running fleet.
 const { fakeBidi } = await import("./bidi_transport_fixture.mjs");
@@ -88,9 +81,17 @@ try {
 }
 
 // 6. Test cleanupScreenshots
-const testTmpShot = path.join(os.tmpdir(), `shot_test_${Date.now()}.png`);
+const testTmpShot = path.join(logs, "shot_test.png");
+const outsideShot = path.join(os.tmpdir(), `shot_test_${process.pid}.png`);
+fs.writeFileSync(outsideShot, "sentinel", {flag:"wx"});
 fs.writeFileSync(testTmpShot, "dummy-png");
-const cleanRes = cleanupScreenshots({ olderThanMs: 0 });
+let cleanRes;
+try {
+  cleanRes = cleanupScreenshots({ olderThanMs: 0 });
+  assert.ok(fs.existsSync(outsideShot), "isolated cleanup must preserve shared temporary files");
+} finally {
+  fs.rmSync(outsideShot, {force:true});
+}
 assert.ok(!fs.existsSync(testTmpShot), "cleanupScreenshots must purge temporary shot files");
 assert.ok(cleanRes.filesRemoved >= 1, "cleanupScreenshots must report at least 1 removed file");
 
@@ -107,6 +108,10 @@ TEST_OR_PLAIN=unquoted_value
 const origCwd = process.cwd();
 try {
   process.chdir(tmpEnvDir);
+  delete process.env.SURVEY_ENV_FILE;
+  loadEnvFiles();
+  assert.equal(process.env.TEST_OR_KEY, undefined);
+  process.env.SURVEY_ENV_FILE = tmpEnvPath;
   loadEnvFiles();
   assert.equal(process.env.TEST_OR_KEY, "sk-or-test-key-12345", "Must load quoted env var");
   assert.equal(process.env.TEST_OR_PLAIN, "unquoted_value", "Must load unquoted env var");
@@ -119,3 +124,13 @@ try {
 console.log("PASS survey_driver port isolation, tab pruning, cleanup, and env loading tests passed successfully!");
 
 
+const {isActiveQuestionnaire}=await import("../scripts/survey_driver.mjs");
+assert.equal(isActiveQuestionnaire({url:"https://unknown.invalid/other"}),false);
+const framed=await fakeBidi({targets:[
+  {context:"parent",url:"about:blank",parent:null,children:[{context:"frame",parent:"parent",url:"https://fixture.invalid/q"}]},
+  {context:"last",url:"https://fixture.invalid/",parent:null,children:[]},
+]});
+try {
+  assert.equal((await pruneExcessTabs(3013,1,{bidi:framed.bidi})).remaining,2);
+  assert.ok(!framed.requests.some(r=>r.method==="browsingContext.close"));
+} finally {await framed.bidi.close();}

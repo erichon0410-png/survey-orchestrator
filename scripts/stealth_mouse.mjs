@@ -1,7 +1,7 @@
 // scripts/stealth_mouse.mjs — Visual Stealth Mouse & Kinematics Engine
 //
 // Implements human-like cubic Bézier mouse movement, micro-tremor jitter,
-// and in-page visual cursor overlay rendering (like Codex Desktop app).
+// and process-local pointer diagnostics.
 
 import { browserActions } from "./bidi_control.mjs";
 
@@ -89,8 +89,8 @@ export function generateBezierTrajectory(p0, p1, options = {}) {
     const delayMs = Math.round(6 + Math.random() * 4);
 
     points.push({
-      x: Math.round(pt.x + jitterX),
-      y: Math.round(pt.y + jitterY),
+      x: Math.max(0, Math.round(pt.x + jitterX)),
+      y: Math.max(0, Math.round(pt.y + jitterY)),
       delayMs,
     });
   }
@@ -105,86 +105,9 @@ export function generateBezierTrajectory(p0, p1, options = {}) {
   return points;
 }
 
-/**
- * Returns a callable preload function for the cursor overlay and navigator overrides.
- * BiDi invokes it on each new document; immediate injection invokes it explicitly.
- */
-export function getVirtualCursorScript() {
-  return `() => {
-    // The page may replace the overlay DOM while the window/listeners survive.
-    // Installation state must not prevent recreating a removed cursor.
-    if (!window.__codex_cursor_installed) {
-      try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); } catch {}
-      try { Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] }); } catch {}
-    }
-
-    function initCursor() {
-      if (!document.body) {
-        requestAnimationFrame(initCursor);
-        return;
-      }
-      if (document.getElementById('codex-virtual-cursor')) return;
-
-      const host = document.createElement('div');
-      host.id = 'codex-virtual-cursor-host';
-      host.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;pointer-events:none;z-index:2147483647;overflow:visible;';
-
-      const cursor = document.createElement('div');
-      cursor.id = 'codex-virtual-cursor';
-      cursor.style.cssText = [
-        'position: fixed',
-        'top: 0',
-        'left: 0',
-        'width: 28px',
-        'height: 28px',
-        'pointer-events: none',
-        'z-index: 2147483647',
-        'transform: translate3d(-100px, -100px, 0)',
-        'transition: transform 0.035s cubic-bezier(0, 0, 0.2, 1)',
-        'filter: drop-shadow(0 2px 5px rgba(0,0,0,0.5))',
-      ].join(';');
-
-      cursor.innerHTML = \`
-        <svg viewBox="0 0 24 24" width="24" height="24" style="position:absolute;top:0;left:0;fill:#ff3344;stroke:#ffffff;stroke-width:1.5;stroke-linejoin:round;">
-          <path d="M4 2 L20 12 L12 14 L8 22 Z"/>
-        </svg>
-        <div id="codex-cursor-ripple" style="position:absolute;top:0;left:0;width:24px;height:24px;border:2px solid #ff3344;border-radius:50%;opacity:0;pointer-events:none;transform:scale(0.5);transition:transform 0.25s ease-out, opacity 0.25s ease-out;"></div>
-      \`;
-
-      const pos = window.__codex_cursor_position || { x: -100, y: -100 };
-      cursor.style.transform = \`translate3d(\${pos.x}px, \${pos.y}px, 0)\`;
-      host.appendChild(cursor);
-      document.body.appendChild(host);
-
-      if (window.__codex_cursor_installed) return;
-      window.__codex_cursor_installed = true;
-      window.addEventListener('mousemove', (e) => {
-        window.__codex_cursor_position = { x: e.clientX, y: e.clientY };
-        if (!document.getElementById('codex-virtual-cursor')) initCursor();
-        const activeCursor = document.getElementById('codex-virtual-cursor');
-        if (activeCursor) activeCursor.style.transform = \`translate3d(\${e.clientX}px, \${e.clientY}px, 0)\`;
-      }, { passive: true, capture: true });
-
-      window.addEventListener('mousedown', () => {
-        const ripple = document.getElementById('codex-cursor-ripple');
-        if (ripple) {
-          ripple.style.transform = 'scale(1.8)';
-          ripple.style.opacity = '0.9';
-          setTimeout(() => {
-            ripple.style.transform = 'scale(0.5)';
-            ripple.style.opacity = '0';
-          }, 200);
-        }
-      }, { passive: true, capture: true });
-    }
-
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', initCursor);
-    } else {
-      initCursor();
-    }
-  }`;
-}
+// Historical exports are inert. Diagnostics live in the caller's action log.
+export function getVirtualCursorScript() { return "() => {}"; }
+export async function injectVirtualCursor() {}
 
 export let currentCursorPos = { x: 100, y: 100 };
 
@@ -215,28 +138,17 @@ export async function stealthBezierDispatchBidi(bidi, context, targetCoords) {
 }
 
 /**
- * Injects the #codex-virtual-cursor overlay and webdriver overrides into the page.
- */
-export async function injectVirtualCursor(client, options = {}) {
-  const browser = browserActions(client, options.context);
-  const fn = getVirtualCursorScript();
-  try { await browser.preload(fn); } catch {}
-  try { await browser.evaluate(`(${fn})()`); } catch {}
-}
-
-/**
  * Moves cursor smoothly along a Bézier trajectory to target {x, y}.
  */
 export async function stealthMove(client, targetPos, options = {}) {
   const browser = browserActions(client, options.context);
-  // Injected clients and frame contexts bypass the runner's top-level preload.
-  // Repair the overlay in this document without registering another preload.
-  try { await browser.evaluate(`(${getVirtualCursorScript()})()`); } catch {}
+  options.signal?.throwIfAborted();
   const startPos = options.lastPos || currentCursorPos;
   const trajectory = generateBezierTrajectory(startPos, targetPos, options);
 
   for (let i = 0; i < trajectory.length; i++) {
     const pt = trajectory[i];
+    options.signal?.throwIfAborted();
     await browser.move(pt.x, pt.y);
     const delay = options.stepDelayMs !== undefined ? options.stepDelayMs : pt.delayMs;
     if (delay > 0) {
@@ -253,7 +165,7 @@ export async function stealthMove(client, targetPos, options = {}) {
  */
 export async function stealthClick(client, target, options = {}) {
   const browser = browserActions(client, options.context);
-  try { await browser.activate(); } catch {}
+  options.signal?.throwIfAborted();
   let targetBox;
 
   const targetSelector = typeof target === "string" ? target : (target?.selector || null);
@@ -377,6 +289,7 @@ export async function stealthClick(client, target, options = {}) {
 
   // Retain the injected-send iframe fallback for compatibility only. BiDi routes
   // trusted pointer actions to the selected browsing context, including frames.
+  options.signal?.throwIfAborted();
   if (options.isIframe && browser.legacy) {
     const sel = typeof target === "string" ? target : target?.selector;
     return await browser.evaluate(`(() => {
@@ -385,14 +298,7 @@ export async function stealthClick(client, target, options = {}) {
           el = document.elementFromPoint(${destPt.x}, ${destPt.y});
         }
         if (el) {
-          if (el.disabled) {
-            el.disabled = false;
-            el.removeAttribute('disabled');
-          }
-          const k = Object.keys(el).find(x => x.startsWith('__reactProps') || x.startsWith('__reactEventHandlers'));
-          if (k && el[k] && typeof el[k].onClick === 'function') {
-            try { el[k].onClick({ target: el, currentTarget: el, persist: () => {}, preventDefault: () => {}, stopPropagation: () => {} }); } catch {}
-          }
+          if (el.disabled) return {clicked:false};
           el.click();
           return { clicked: true, tag: el.tagName };
         }
@@ -416,6 +322,7 @@ export async function stealthClick(client, target, options = {}) {
   const clickRepetitions = browser.legacy ? 1 : position.clickCount;
   for (let click = 0; click < clickRepetitions; click += 1) {
     // 3. Mouse press (down). Separate BiDi actions preserve the actual hold time.
+    options.signal?.throwIfAborted();
     await browser.press(position);
 
     // 4. Button hold duration (30-45ms)
@@ -425,6 +332,7 @@ export async function stealthClick(client, target, options = {}) {
 
     // 5. Mouse release (up)
     await browser.release(position);
+    options.signal?.throwIfAborted();
   }
 
   // 6. Post-click settle (25-40ms)

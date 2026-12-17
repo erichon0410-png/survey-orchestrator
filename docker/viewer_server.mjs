@@ -2,8 +2,6 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const START_PAGE = 'data:text/html;charset=utf-8,<html><body style="background:%231a1a2e;color:%23eee;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;font-family:sans-serif"><div style="text-align:center"><h1 style="margin:0 0 8px">Camoufox Ready</h1><p style="color:%23888;margin:0">Browser active — waiting for survey navigation</p></div></body></html>';
-
 const HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -97,10 +95,11 @@ function decodeResponse(response) {
 export function createViewerServer({
   webdriverUrl = 'http://127.0.0.1:4444',
   bidiUrl = 'http://127.0.0.1:9222',
-  firefoxProfile = process.env.FIREFOX_PROFILE,
   timeoutMs = 30_000,
   sessionFile = process.env.VIEWER_SESSION_FILE || null,
 } = {}) {
+  const hasExplicitBidiUrl = arguments[0]?.bidiUrl !== undefined;
+  const sessionBidiTargets = new Map();
   let sessionId = null;
   if (sessionFile) {
     try {
@@ -108,6 +107,7 @@ export function createViewerServer({
     } catch {}
   }
   function saveSessionId(id) {
+    if (id !== sessionId) lastGoodPng = null;
     sessionId = id;
     if (sessionFile) {
       try {
@@ -138,7 +138,7 @@ export function createViewerServer({
       }
       if (status.ready) {
         saveSessionId(null);
-      } else if (!sessionId) {
+      } else if (status.sessionId || !sessionId) {
         // Some drivers publish the id in /status; others support the legacy
         // /sessions endpoint. Native geckodriver may support neither, so ids
         // observed in successful proxied New Session responses are retained.
@@ -153,23 +153,15 @@ export function createViewerServer({
         if (!foundId) throw new Error('Active WebDriver session cannot be discovered');
         saveSessionId(foundId);
       }
-      if (!sessionId) {
-        const alwaysMatch = { browserName: 'firefox', webSocketUrl: true };
-        if (firefoxProfile) alwaysMatch['moz:firefoxOptions'] = { args: ['-profile', firefoxProfile] };
-        const created = await webdriver('/session', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ capabilities: { alwaysMatch } }),
-        });
-        const value = decodeResponse(created).value;
-        if (created.status !== 200 || !value?.sessionId) throw new Error('WebDriver session unavailable');
-        saveSessionId(value.sessionId);
-        await webdriver(`/session/${encodeURIComponent(sessionId)}/url`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: START_PAGE }),
-        });
+      if (!sessionId) throw new Error("Waiting for an owner");
+      const response = await webdriver(`/session/${encodeURIComponent(sessionId)}/screenshot`);
+      if (response.status === 404) { saveSessionId(null); continue; }
+      let payload;
+      try { payload = decodeResponse(response); }
+      catch (error) {
+        if (lastGoodPng && status.sessionId === sessionId) return lastGoodPng;
+        throw error;
       }
-      let response = await webdriver(`/session/${encodeURIComponent(sessionId)}/screenshot`);
-      let payload = decodeResponse(response);
       if (payload.value?.error === 'no such window' || payload.value?.message?.includes('discarded')) {
         const handlesResp = await webdriver(`/session/${encodeURIComponent(sessionId)}/window/handles`);
         const handles = decodeResponse(handlesResp).value;
@@ -187,7 +179,10 @@ export function createViewerServer({
         saveSessionId(null);
         continue;
       }
-      if (response.status !== 200 || typeof payload.value !== 'string') throw new Error('Screenshot unavailable');
+      if (response.status !== 200 || typeof payload.value !== 'string') {
+        if (lastGoodPng && payload.value?.error === 'unknown error') return lastGoodPng;
+        throw new Error('Screenshot unavailable');
+      }
       const png = Buffer.from(payload.value, 'base64');
       if (!png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
         throw new Error('WebDriver did not return PNG data');
@@ -232,6 +227,14 @@ export function createViewerServer({
           const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           if (typeof parsed?.sessionId === 'string' && parsed.sessionId) {
             saveSessionId(parsed.sessionId);
+            if (typeof parsed.webSocketUrl === 'string') {
+              try {
+                const wsParsed = new URL(parsed.webSocketUrl);
+                if (wsParsed.protocol === 'ws:' || wsParsed.protocol === 'wss:') {
+                  sessionBidiTargets.set(parsed.sessionId, new URL(parsed.webSocketUrl.replace(/^ws/i, 'http')));
+                }
+              } catch {}
+            }
           }
         } catch {}
         const current = await serialized(() => sessionId ? {
@@ -254,6 +257,12 @@ export function createViewerServer({
             const value = decodeResponse(upstream).value;
             if (req.method === 'POST' && path === '/wd/session' && upstream.status === 200 && value?.sessionId) {
               saveSessionId(value.sessionId);
+              if (typeof value?.capabilities?.webSocketUrl === 'string') {
+                try {
+                  const wsTarget = new URL(value.capabilities.webSocketUrl.replace(/^ws/i, 'http'));
+                  sessionBidiTargets.set(value.sessionId, wsTarget);
+                } catch {}
+              }
             }
             const sessionMatch = path.match(/^\/wd\/session\/([^/]+)/);
             if (sessionMatch && upstream.status === 200 && value?.error !== 'invalid session id') {
@@ -261,7 +270,10 @@ export function createViewerServer({
             }
             const deleted = path.match(/^\/wd\/session\/([^/]+)$/);
             if (req.method === 'DELETE' && deleted && decodeURIComponent(deleted[1]) === sessionId
-                && (upstream.status === 200 || value?.error === 'invalid session id')) saveSessionId(null);
+                && (upstream.status === 200 || value?.error === 'invalid session id')) {
+              sessionBidiTargets.delete(sessionId);
+              saveSessionId(null);
+            }
           } catch { /* A non-JSON response still proxies unchanged. */ }
           return upstream;
         });
@@ -284,8 +296,15 @@ export function createViewerServer({
     let target;
     let upstreamPath;
     if (req.url.startsWith('/cdp/')) {
-      target = new URL(bidiUrl);
-      upstreamPath = req.url.slice(4);
+      const m = req.url.match(/^\/cdp\/session\/([^/?]+)/);
+      const dynamicTarget = !hasExplicitBidiUrl && m ? sessionBidiTargets.get(decodeURIComponent(m[1])) : null;
+      if (dynamicTarget) {
+        target = new URL(dynamicTarget.origin);
+        upstreamPath = req.url.slice(4);
+      } else {
+        target = new URL(bidiUrl);
+        upstreamPath = req.url.slice(4);
+      }
     } else if (req.url.startsWith('/wd/session/')) {
       target = new URL(webdriverUrl);
       upstreamPath = req.url.slice(3); // strip /wd prefix -> /session/...

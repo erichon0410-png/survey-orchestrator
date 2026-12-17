@@ -1,55 +1,46 @@
+import { logs } from "./lib/isolated_data.mjs";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import { deployFleet } from "../scripts/deploy_fleet.mjs";
+import { deployAgent } from "../scripts/fleet_registry.mjs";
 
-const deployUrl = new URL("../scripts/deploy_fleet.mjs", import.meta.url).href;
-let invocation = 0;
-async function runDeploy(args, { bootstrapError, deployOk = true } = {}) {
+async function runDeploy(args, { bootstrapError, deployOk = true, created = true } = {}) {
   const events = [], errors = [];
-  const originalArgv = process.argv, originalConsole = { ...console };
-  globalThis.__deployFleetTest = {
-    FLEET: [3013, 3014, 3015].map(port => ({ port, platform: "test", container: `test-${port}` })),
-    execFileSync(command, args) { events.push(["compose", command, args]); },
-    async bootstrapBidiSession(port) {
-      events.push(["bootstrap", Number(port)]);
-      if (bootstrapError) throw new Error(bootstrapError);
-      return { created: true, sessionId: `session-${port}`, webSocketUrl: `ws://localhost:9222/session/session-${port}` };
-    },
-    async deployAgent(item) {
-      events.push(["deploy", item.port, process.env[`BIDI_WS_URL_${item.port}`]]);
-      return { ok: deployOk, pid: 123, error: "driver spawn failed" };
-    },
-    async deleteBidiSession(port, session) { events.push(["delete", Number(port), session.sessionId]); },
-  };
-  process.argv = [process.execPath, new URL(deployUrl).pathname, ...args];
-  console.log = () => {};
-  console.warn = console.error = (...values) => errors.push(values.join(" "));
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (context.parentURL?.startsWith(deployUrl)) {
-        if (specifier === "node:child_process") return { url: "deploy-test:process", shortCircuit: true };
-        if (specifier === "./cdp_readonly.mjs") return { url: "deploy-test:bidi", shortCircuit: true };
-        if (specifier.endsWith("orchestrator.js")) return { url: `deploy-test:orchestrator?test=${invocation}`, shortCircuit: true };
-      }
-      return next(specifier, context);
-    },
-    load(url, context, next) {
-      const sources = {
-        "deploy-test:process": `export const execSync = () => "already-running"; export const execFileSync = (...args) => globalThis.__deployFleetTest.execFileSync(...args); export const spawn = () => { throw new Error("Test must not spawn a process"); };`,
-        "deploy-test:orchestrator": `export const { FLEET, deployAgent } = globalThis.__deployFleetTest;`,
-        "deploy-test:bidi": `export const withBidiClient = async () => { throw new Error("Old WebSocket-only bootstrap requires an existing session"); }; export const bootstrapBidiSession = (...args) => globalThis.__deployFleetTest.bootstrapBidiSession(...args); export const deleteBidiSession = (...args) => globalThis.__deployFleetTest.deleteBidiSession(...args);`,
-      };
-      const source = sources[url.split("?")[0]];
-      return source ? { format: "module", source, shortCircuit: true } : next(url, context);
-    },
-  });
-  try { await import(`${deployUrl}?test=${++invocation}`); }
-  finally {
-    hooks.deregister(); process.argv = originalArgv; Object.assign(console, originalConsole);
-    delete globalThis.__deployFleetTest;
-  }
-  return { events, errors };
+  try {
+    const results = await deployFleet(args, {
+      env: {SURVEY_LOGS_DIR:fs.mkdtempSync(path.join(logs,"deploy-"))},
+      run(command, params) { events.push(["compose", command, params]); },
+      deploy(item, root, opts) {
+        return deployAgent(item, root, {
+          ...opts, ownership:{dir:logs,list:()=>[]},
+          async bootstrap(port) {
+            events.push(["bootstrap", port]);
+            if (bootstrapError) throw new Error(bootstrapError);
+            return { created, sessionId: "session-"+port, webSocketUrl: "ws://localhost:9222/session/session-"+port };
+          },
+          async launch(script, argv, cwd, env) {
+            assert.equal(script, "survey_driver.mjs");
+            assert.equal(argv[1], String(item.port));
+            assert.ok(argv.includes("--prompt-file"));
+            events.push(["deploy", item.port, env["BIDI_WS_URL_"+item.port]]);
+            if (!deployOk) throw new Error("driver spawn failed");
+            return 123;
+          },
+          async release(port, session) { events.push(["delete", port, session.sessionId]); },
+        });
+      },
+    });
+    for (const r of results) if (!r.ok) errors.push(r.error);
+  } catch (e) { errors.push(e.message); }
+  return {events, errors};
 }
+test("borrowed sessions survive launch failure", async () => {
+  const {events, errors} = await runDeploy([], {deployOk:false, created:false});
+  assert.deepEqual(events.map(e => e[0]), ["compose","bootstrap","deploy"]);
+  assert.match(errors.join(" "), /spawn failed/);
+});
 for (const [name, args, expected] of [
   ["defaults to a single memory-safe agent", [], [3013]],
   ["consumes --single port", ["--single", "3014"], [3014]],
@@ -84,4 +75,57 @@ test("deployment never selects inactive ports", async () => {
   const { events, errors } = await runDeploy(["--single", "3015"]);
   assert.deepEqual(events, []);
   assert.match(errors.join("\n"), /inactive|unsupported/i);
+});
+
+test("native harness dispatches a bounded native driver without dsh prompt or marker and supports owner handoff", async () => {
+  const argvs = [];
+  let handoffPid = null;
+  const ownerDir = fs.mkdtempSync(path.join(logs, "handoff-"));
+  const results = await deployFleet(["--harness", "native", "--max-surveys", "2", "--single", "3014", "--allow-consent"], {
+    env: { SURVEY_LOGS_DIR: fs.mkdtempSync(path.join(logs, "native-")), SURVEY_AUTHORIZED_AUTOMATION: "1" },
+    run() {},
+    deploy(item, root, opts) {
+      return deployAgent(item, root, {
+        ...opts, ownership: { dir: ownerDir, list: () => [] },
+        async bootstrap(port) {
+          return { created: false, webSocketUrl: "ws://localhost:9222/session/native-" + port };
+        },
+        async launch(script, argv, cwd, env) {
+          argvs.push(argv);
+          handoffPid = env.SURVEY_OWNER_HANDOFF_PID;
+          assert.equal(script, "survey_driver.mjs");
+          assert.equal(env["BIDI_WS_URL_3014"], "ws://localhost:9222/session/native-3014");
+          assert.equal(handoffPid, String(process.pid));
+          return 42;
+        },
+        async release() {},
+      });
+    },
+  });
+  assert.ok(results.every(r => r.ok), JSON.stringify(results));
+  const argv = argvs[0];
+  assert.ok(argv.includes("--harness") && argv[argv.indexOf("--harness") + 1] === "native");
+  assert.ok(argv.includes("--max-surveys") && argv[argv.indexOf("--max-surveys") + 1] === "2");
+  assert.ok(argv.includes("--authorized"), "SURVEY_AUTHORIZED_AUTOMATION=1 forwards --authorized");
+  assert.ok(argv.includes("--allow-consent"), "--allow-consent forwards cleanly");
+  assert.ok(!argv.includes("--prompt-file"), "native dispatch carries no dsh prompt");
+  assert.ok(!argv.includes("--marker"), "native dispatch carries no codex marker");
+
+  // Verify controller_owner handoff waits cleanly for parent lock release while rejecting unrelated owners
+  const { withOwners } = await import("../scripts/controller_owner.mjs");
+  await withOwners([3014], async () => {
+    let waited = false;
+    setTimeout(() => { waited = true; }, 40);
+    // Test handoff with child-style env while parent releases after 60ms:
+    await assert.rejects(withOwners([3014], async () => {}, { dir: ownerDir, list: () => [] }), /owns/);
+    assert.equal(waited, false);
+  }, { dir: ownerDir, list: () => [] });
+
+  let childRan = false;
+  const parent = withOwners([3014], () => new Promise(r => setTimeout(r, 60)), { dir: ownerDir, list: () => [] });
+  process.env.SURVEY_OWNER_HANDOFF_PID = String(process.pid);
+  const child = withOwners([3014], async () => { childRan = true; }, { dir: ownerDir, list: () => [] });
+  await Promise.all([parent, child]);
+  assert.equal(childRan, true);
+  assert.equal(process.env.SURVEY_OWNER_HANDOFF_PID, undefined);
 });

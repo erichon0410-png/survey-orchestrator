@@ -34,6 +34,7 @@
 //
 // stdlib only (node:fs, node:path, node:child_process). Node >= 18.
 
+import { dataPaths } from "./data_paths.mjs";
 import fs from "node:fs";
 import os from "node:os";
 
@@ -103,7 +104,6 @@ export async function createAgentBidiInterface({ port, bidi, token = randomBytes
       const context = args[spec.context];
       if (context == null || context === "") throw new Error("Explicit context is required for bound browser actions");
       if (!contexts.has(context)) throw new Error("Context is not in the bound browser");
-      if (method === "navigate" && isWrongPortal(port, args[0])) throw new Error("Wrong platform for the bound browser");
       const result = method === "closeTab" ? await closeBidiTab(bidi, args[0])
         : method === "click" ? await stealthBezierDispatchBidi(bidi, context, { x: args[0], y: args[1] })
         : await bidi[method](...args);
@@ -126,20 +126,15 @@ export function buildAgentBidiEnv(port, binding, baseEnv = process.env) {
   return { ...env, SURVEY_PORT: String(port), BROWSER_INSTANCE_ID: getBrowserInstanceId(port), SURVEY_BIDI_RPC_URL: binding.url, SURVEY_BIDI_RPC_TOKEN: binding.token };
 }
 import { autoLaunchDashboardSurvey } from "./dashboard_launcher.mjs";
-import { enforcePlatformLock, isWrongPortal } from "./platform_lock.mjs";
+import { redact } from "./redact.mjs";
 import { selectSurveyTarget } from "./system1_runner.mjs";
 
 export const ENABLE_FASTPATH = process.env.SURVEY_FASTPATH !== "0";
 
 export function loadEnvFiles() {
+  if (process.env.SURVEY_SKIP_ENV_FILES === "1") return;
   const wsRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const candidatePaths = [
-    path.join(os.homedir(), ".codex", ".env"),
-    path.join(os.homedir(), ".hermes", ".env"),
-    path.join(os.homedir(), ".env"),
-    path.join(wsRoot, ".env"),
-    path.join(process.cwd(), ".env"),
-  ];
+  const candidatePaths = [process.env.SURVEY_ENV_FILE, path.join(wsRoot, ".env")].filter(Boolean);
   for (const envPath of candidatePaths) {
     if (fs.existsSync(envPath)) {
       try {
@@ -210,9 +205,9 @@ export const TURNS_TIMEOUT_MS = Number(process.env.SURVEY_TURN_TIMEOUT_MS) || 15
 
 // Workspace root: the driver is spawned with cwd = workspaceRoot, so derive everything from here.
 const WS = process.cwd();
-const LOGS_DIR = path.join(WS, "logs");
-const INBOX = path.join(WS, "reports", "inbox");
-const PROCESSED = path.join(WS, "reports", "processed");
+const LOGS_DIR = dataPaths(WS).logs;
+const INBOX = path.join(dataPaths(WS).reports, "inbox");
+const PROCESSED = path.join(dataPaths(WS).reports, "processed");
 const STATUS_JSONL = path.join(LOGS_DIR, `agent_${PORT}_status.jsonl`);
 const AGENT_LOG = path.join(LOGS_DIR, `agent_${PORT}.log`);
 const AGENT_STDERR_LOG = path.join(LOGS_DIR, `agent_${PORT}.stderr.log`);
@@ -227,29 +222,17 @@ export function getPublisher() {
   return publisher;
 }
 
-// ---------- earnings rate table (from config/earnings_rates.yaml, inlined for no-dep) ----------
-const RATE_TABLE = {
-  swagbucks:      { conversion: "points_to_usd", rate: 0.01, unit: "SB" },
-  surveyjunkie:   { conversion: "points_to_usd", rate: 0.01, unit: "points" },
-  opinionoutpost: { conversion: "platform_displayed_usd" },
-  primeopinion:   { conversion: "platform_displayed_usd" },
-  eureka:         { conversion: "platform_displayed_usd" },
-};
+import { sites, parseBalance, resolveSiteForPort, siteMatchesUrl } from "./sites.mjs";
+import { recordBalance, hasVerifiedTarget, balanceUnits } from "./earnings_sync.mjs";
 
 export const PORT_TO_PLATFORM = {
   3013: "surveyjunkie",
   3014: "swagbucks",
-  3015: "surveyjunkie",
-  3016: "surveyjunkie",
-  3017: "swagbucks",
 };
 
 export const PORT_TO_BROWSER_INSTANCE = {
   3013: "d57902d5",
   3014: "73ac693e",
-  3015: "a16b6f08",
-  3016: "a16b6f08",
-  3017: "ea80804c",
 };
 
 // Keep these IDs in sync with the per-service image build args. The baked env is authoritative.
@@ -257,58 +240,13 @@ export function getBrowserInstanceId(port) {
   return process.env.BROWSER_INSTANCE_ID || PORT_TO_BROWSER_INSTANCE[port] || "unknown";
 }
 
-export const PORT_TO_URL = {
-  3013: "https://app.surveyjunkie.com/",
-  3014: "https://www.swagbucks.com/surveys",
-  3015: "https://app.surveyjunkie.com/",
-  3016: "https://app.surveyjunkie.com/",
-  3017: "https://www.swagbucks.com/surveys",
-};
-
-/**
- * Validate a target_reached marker file. Returns { valid, reason }.
- * A marker is valid iff:
- *   - it has total_usd (number > 0)
- *   - for points_to_usd platforms: total_raw exists AND total_raw * rate ≈ total_usd (within $0.02)
- *   - for platform_displayed_usd platforms: total_usd is present (we trust platform display)
- */
-function validateTargetMarker(markerPath) {
-  let data;
-  try {
-    data = JSON.parse(fs.readFileSync(markerPath, "utf-8"));
-  } catch (e) {
-    return { valid: false, reason: `cannot parse marker: ${e.message}` };
-  }
-  if (typeof data.total_usd !== "number" || data.total_usd <= 0) {
-    return { valid: false, reason: `total_usd missing or <= 0: ${data.total_usd}` };
-  }
-  const platform = PORT_TO_PLATFORM[data.port || PORT];
-  if (!platform) {
-    return { valid: false, reason: `unknown port ${data.port}` };
-  }
-  const rateInfo = RATE_TABLE[platform];
-  if (!rateInfo) {
-    return { valid: false, reason: `no rate entry for platform ${platform}` };
-  }
-  if (rateInfo.conversion === "points_to_usd") {
-    if (typeof data.total_raw !== "number" || data.total_raw <= 0) {
-      return { valid: false, reason: `points_to_usd platform but total_raw missing or <= 0` };
-    }
-    const expectedUsd = Math.round(data.total_raw * rateInfo.rate * 100) / 100;
-    const diff = Math.abs(expectedUsd - data.total_usd);
-    if (diff > 0.02) {
-      return { valid: false, reason: `total_usd ${data.total_usd} != total_raw ${data.total_raw} * ${rateInfo.rate} = ${expectedUsd} (diff $${diff.toFixed(2)})` };
-    }
-  }
-  // platform_displayed_usd: total_usd present is sufficient
-  return { valid: true, reason: "ok" };
-}
+export const PORT_TO_URL = Object.fromEntries(Object.entries(sites).map(([port,s])=>[port,s.dashboard]));
 
 export const LOOK_BACK = "LOOK BACK AT THE SURVEY PAGE AND ANALYZE WHAT IT HAS NOT COMPLETED: if Next/Continue did not advance the page (same URL/question, red validation text, 'please answer/select', required markers), do NOT click Next again. Call bidi.evaluate to re-read the page, list every unanswered or flagged question, answer each one, and only then click Next. Never click Next more than twice without the page changing.";
 
 export function buildNudgePrompt(port, platformName = PORT_TO_PLATFORM[port] || "Assigned Platform") {
   const instanceId = getBrowserInstanceId(port);
-  const allPorts = [3013, 3014, 3015, 3016, 3017];
+  const allPorts = [3013, 3014];
   const otherPorts = allPorts.filter((p) => p !== port).join(", ");
   return [
     `CONTINUE on Port ${port} (${platformName}, browser instance ${instanceId}, driver-owned BiDi) — do not stop yet. You are mid-run on this bound browser and your completion quota for`,
@@ -326,7 +264,7 @@ export function preparePrompt({ rawPrompt, port }) {
   const primaryUrl = PORT_TO_URL[port] || "https://app.surveyjunkie.com/";
   // Retire obsolete browser controls from the base prompt without changing profile/turn contracts.
   let promptText = rawPrompt
-    .replace(/=== BROWSER CONTROLS \(read this first\) ===[\s\S]*?(?==== COMPLETION QUOTA ===)/, "")
+    .replace(/=== BROWSER CONTROLS \(read this first\) ===[\s\S]*?(?==== (?:COMPLETION QUOTA|ACCOUNTING) ===)/, "")
     .replace(/^You are an autonomous survey completion agent.*$/m, "You are an autonomous survey completion agent using the driver-owned BiDi interface.")
     .replace(/^Start by opening a session.*$/m, "Start with bidi.targets(), select the assigned context, and drive only that browser through bidi.* function calls.")
     .replaceAll("CDP disconnect", "BiDi disconnect")
@@ -348,12 +286,8 @@ export function preparePrompt({ rawPrompt, port }) {
     `PLATFORM: ${platformName}`,
     `PRIMARY DASHBOARD URL: ${primaryUrl}`,
     `CRITICAL ISOLATION RULE: You are assigned strictly and exclusively to port ${port}.`,
-    port === 3015
-      ? `You are running on port 3015. All BiDi function calls are bound to port 3015.`
-      : `NEVER fetch, scan, query, or connect to port 3015 or any other port. Connecting to any port other than ${port} is an instant critical failure.`,
-    port === 3013
-      ? `You are running on port 3013 for SurveyJunkie. Your dashboard URL is https://app.surveyjunkie.com/. NEVER navigate to OpinionOutpost, Swagbucks, or any other reward portal. Note: Surveys routinely route to external survey partner engines (such as Samplicio, Decipher, Qualtrics, PureSpectrum, Dynata, Cint, etc.) — these are legitimate survey questionnaires; NEVER close them or consider them unwanted!`
-      : `NEVER connect to other ports or navigate away from ${platformName}.`,
+    `NEVER fetch, scan, query, or connect to port 3015 or any other port. Connecting to any port other than ${port} is an instant critical failure.`,
+    "Follow survey links across portals and partner sites in the same browser.",
     `Every single browser interaction, status log line, and report MUST use port ${port} and logs/agent_${port}_status.jsonl.`,
     "The ONLY permitted transport-port exception is your injected SURVEY_BIDI_RPC_URL: it is the owning driver's local function-call endpoint, NOT another browser container. All browser context IDs must come from bidi.targets() on that interface.",
     "=== FIRST BROWSER ACTIONS (MANDATORY SEQUENCE) ===",
@@ -374,7 +308,7 @@ export function preparePrompt({ rawPrompt, port }) {
     "",
     "=== FULL AUTONOMY & TARGET MARKER MANDATE ===",
     "- 100% AUTONOMOUS: NEVER stop or pause to ask if the human wants you to continue (e.g. 'The Submit button is available if you would like me to proceed...'). Always click Submit/Next and continue through all questions until the questionnaire completes and you reach the target quota.",
-    `- TARGET MARKER: When you reach the +$5.00 quota (500 pts for SurveyJunkie, 500 SB for Swagbucks newly earned), you MUST write the target file reports/inbox/${port}_target_reached_<YYYYmmdd_HHMMSS>.json with {port, ts, type: 'target_reached', total_usd, total_raw} using your filesystem tool before exiting.`,
+    "Only the driver records balances and target markers. Never infer credit from a survey outcome.",
     "",
     "=== PRESCREENER & ZERO SELF-EXIT MANDATE (CRITICAL) ===",
     "- Prescreeners, profilers, and qualification modals (e.g. 'To help you save time, answer these questions to find out if you fit the survey qualifications', asking demographics, employment, tech devices, zip code, etc.) are EXPECTED, STANDARD PARTS of every survey.",
@@ -438,7 +372,7 @@ function log(level, msg, extra) {
   let line = `[${ts()}] [driver:${p}] ${level} ${msg}`;
   if (extra !== undefined) { try { line += " " + JSON.stringify(extra); } catch {} }
   // eslint-disable-next-line no-console
-  console.log(line);
+  console.log(redact(line));
 }
 
 function ensureDirs() {
@@ -449,7 +383,7 @@ function ensureDirs() {
 
 // ---------- status stream (append-only JSONL) ----------
 function appendStatus(obj) {
-  try { fs.appendFileSync(STATUS_JSONL, JSON.stringify({ ts: ts(), port: PORT, ...obj }) + "\n", "utf-8"); }
+  try { fs.appendFileSync(STATUS_JSONL, redact(JSON.stringify({ ts: ts(), port: PORT, ...obj })) + "\n", "utf-8"); }
   catch (e) { log("warn", "appendStatus failed", { err: String(e) }); }
 }
 
@@ -552,12 +486,16 @@ export function writeIdleTodayMarker(inboxDir = INBOX, port = PORT) {
 export async function pruneExcessTabs(port, maxTabs = 3, options = {}) {
   try {
     return await withBidiClient(port, bidiOptions(options), async bidi => {
-      let pages = await bidiPageTargets(bidi);
+      const tree = await bidi.targets();
+      const owners = new Set(tree.filter(t=>t.parent).map(t=>t.parent));
+      for (const t of tree) if (t.children?.length) owners.add(t.context);
+      let pages = await bidiPageTargets(bidi,tree);
 
       // Proactively close dead/broken error pages (e.g. broken survey links, about:blank)
       let autoClosed = 0;
       const autoClosedIds = new Set();
       for (const p of pages) {
+        if (owners.has(p.context)) continue;
         const u = p.url || "";
         const t = p.title || "";
         if (u.includes("researchsurv.com") || t.includes("does not include the proper information") || u === "about:blank") {
@@ -588,7 +526,7 @@ export async function pruneExcessTabs(port, maxTabs = 3, options = {}) {
       const dashboardTab = pages[dashboardIndex];
       const latestTab = pages[pages.length - 1];
 
-      const keepIds = new Set();
+      const keepIds = new Set(owners);
       keepIds.add(dashboardTab.context);
       keepIds.add(latestTab.context);
 
@@ -669,8 +607,7 @@ export function isActiveQuestionnaire(target) {
     return true;
   }
 
-  // Any other external http(s) page reachable in container
-  return true;
+  return false;
 }
 
 /**
@@ -779,6 +716,7 @@ export async function attemptFastPath(port, options = {}) {
         });
       });
 
+    if (res?.stop) return res;
     if (res && res.handled) {
       const pacedMs = res.pacedMs ?? 0;
       const targetLabel = res.optionClicked || "option";
@@ -796,7 +734,7 @@ export async function attemptFastPath(port, options = {}) {
       if (activePort) {
         try {
           const driverLogFile = path.join(LOGS_DIR, `agent_${activePort}_driver.log`);
-          fs.appendFileSync(driverLogFile, `[${ts()}] [driver:${activePort}] info ${logLine}\n`, "utf-8");
+          fs.appendFileSync(driverLogFile, `[${ts()}] [driver:${activePort}] info ${redact(logLine)}\n`, "utf-8");
         } catch {}
       }
 
@@ -937,133 +875,42 @@ export function createDomLivenessHeartbeat({
 
 export const startDomLivenessHeartbeat = createDomLivenessHeartbeat;
 
-// ---------- target-reached detection with baseline delta tracking ----------
-
-/**
- * Capture the current balance as the baseline for today's run.
- * This prevents "fake money counts" where lifetime balance triggers premature exit.
- */
-function captureBaselineBalance() {
-  // Look for any recent status log entry that contains a balance reading
-  const statusFile = STATUS_JSONL;
-  try {
-    if (fs.existsSync(statusFile)) {
-      const content = fs.readFileSync(statusFile, "utf-8");
-      const lines = content.trim().split("\n");
-      // Search backwards for the most recent balance event
-      for (let i = lines.length - 1; i >= 0; i--) {
-        try {
-          const entry = JSON.parse(lines[i]);
-          let bal = entry.starting_balance_usd ?? entry.balance ?? entry.balance_usd;
-          if ((bal === undefined || bal === null) && typeof entry.starting_balance_raw === "number") {
-            const platform = PORT_TO_PLATFORM[PORT];
-            const rateInfo = RATE_TABLE[platform];
-            if (rateInfo && rateInfo.conversion === "points_to_usd") {
-              bal = Math.round(entry.starting_balance_raw * rateInfo.rate * 100) / 100;
-            }
-          }
-          if (bal !== undefined && bal !== null && typeof bal === "number") {
-            state.baselineBalance = bal;
-            log("info", "captured baseline balance from status log", { baseline: state.baselineBalance });
-            return;
-          }
-        } catch {}
-      }
+// Only dedicated, visible, first-party balance fields qualify. A reward
+// card, advertised payout, or agent-written status is never an observation.
+export async function captureBalance(port, bidi, options = {}) {
+  const siteConfig = options.siteConfig || resolveSiteForPort(port);
+  const origin = siteConfig.origin;
+  if (!origin || !bidi) return null;
+  const values = new Set();
+  for (const page of (await bidi.targets()).filter(isPageContext)) {
+    if (!siteMatchesUrl(port, page.url, siteConfig)) continue;
+    const selector = siteConfig.selectors.join(",");
+    const texts = await bidi.evaluate(`(() => {
+      if (location.origin !== ${JSON.stringify(origin)} || document.readyState === "loading") return [];
+      return Array.from(document.querySelectorAll(${JSON.stringify(selector)}))
+        .filter(el => el.getClientRects().length && getComputedStyle(el).visibility === "visible")
+        .map(el => el.innerText.trim());
+    })()`, page.context);
+    if (!Array.isArray(texts)) return null;
+    for (const text of texts) {
+      const units = balanceUnits(port, parseBalance(port, text, siteConfig), options.rates);
+      if (units === null) return null;
+      values.add(units);
     }
-  } catch (e) {
-    log("warn", "could not read status log for baseline", { err: String(e) });
   }
-  
-  // Fallback: if no balance found in logs, assume $0 baseline
-  state.baselineBalance = 0.0;
-  log("info", "no prior balance found; using $0.00 as baseline");
+  if (values.size !== 1) return null;
+  return recordBalance({port, raw:[...values][0], verified:true, simulated:options.simulated===true}, options);
 }
 
-/**
- * Check if the target has been reached by verifying BOTH:
- * 1. A target_reached marker file exists
- * 2. The delta (current - baseline) actually meets the daily target
- */
-function findTargetMarker(dir, re) {
-  let entries;
-  try { entries = fs.readdirSync(dir); } catch { return false; }
-  for (const name of entries) {
-    const p = path.join(dir, name);
-    let st;
-    try { st = fs.statSync(p); } catch { continue; }
-    if (st.isDirectory()) { if (findTargetMarker(p, re)) return true; }
-    else if (re.test(name)) return true;
-  }
-  return false;
-}
-/** Like findTargetMarker but returns the path to the first matching file, or null. */
-function findTargetMarkerPath(dir, re) {
-  let entries;
-  try { entries = fs.readdirSync(dir); } catch { return null; }
-  for (const name of entries) {
-    const p = path.join(dir, name);
-    let st;
-    try { st = fs.statSync(p); } catch { continue; }
-    if (st.isDirectory()) {
-      const sub = findTargetMarkerPath(p, re);
-      if (sub) return sub;
-    } else if (re.test(name)) return p;
-  }
-  return null;
-}
-function targetReached() {
-  const re = new RegExp(`^${PORT}_target_reached_.*\\.json$`);
-  // Find any matching marker file and validate it
-  const markerFile = findTargetMarkerPath(INBOX, re) || findTargetMarkerPath(PROCESSED, re);
-  if (!markerFile) return false;
-  
-  const result = validateTargetMarker(markerFile);
-  if (!result.valid) {
-    log("warn", "target_reached marker FAILED validation — treating as not reached (fail-closed)", { file: markerFile, reason: result.reason });
-    // Rename the invalid marker so the driver doesn't loop on it
-    try {
-      const invalidName = markerFile + ".invalid";
-      fs.renameSync(markerFile, invalidName);
-      log("info", "renamed invalid marker", { from: markerFile, to: invalidName });
-    } catch (e) { log("warn", "could not rename invalid marker", { err: String(e) }); }
+export async function targetReached(port = PORT, bidi = driverBidi, options = {}) {
+  try {
+    const row = await captureBalance(port, bidi, options);
+    if (!row) return false;
+    return hasVerifiedTarget(port, options);
+  } catch (error) {
+    log("warn", "balance verification unavailable", {error:error.message});
     return false;
   }
-  
-  // DELTA-BASED VERIFICATION: Even if the marker is valid, verify that the ACTUAL
-  // earnings delta meets the daily target. This catches the bug where agents write
-  // premature markers based on internal counters or lifetime balance.
-  try {
-    const markerData = JSON.parse(fs.readFileSync(markerFile, "utf-8"));
-    const claimedUsd = markerData.total_usd;
-    
-    if (state.baselineBalance !== null && typeof claimedUsd === "number") {
-      const earnedToday = claimedUsd - state.baselineBalance;
-      
-      if (earnedToday < DAILY_TARGET_USD) {
-        log("warn", "target_reached marker exists but delta is below daily target — treating as not reached", {
-          file: markerFile,
-          claimed_usd: claimedUsd,
-          baseline: state.baselineBalance,
-          earned_today: earnedToday,
-          daily_target: DAILY_TARGET_USD
-        });
-        return false;
-      }
-      
-      log("info", "target_reached marker validated with delta check", {
-        file: markerFile,
-        claimed_usd: claimedUsd,
-        baseline: state.baselineBalance,
-        earned_today: earnedToday,
-        daily_target: DAILY_TARGET_USD
-      });
-    }
-  } catch (e) {
-    log("warn", "could not perform delta verification on marker", { err: String(e) });
-    // Fall through to accept the marker if we can't verify the delta
-  }
-  
-  return true;
 }
 
 // ---------- thread id extraction from the JSONL agent log ----------
@@ -1114,15 +961,15 @@ function writeTechIssue(reason, detail) {
   appendStatus({ event: "tech_issue_reported", reason, note: String(detail).slice(0, 300), ref: `reports/inbox/${refName}` });
 }
 
-export function detectUsageLimit(text) {
+export function detectUsageLimit(text,source) {
+  if(source!=="provider_response") return null;
   if (!text || typeof text !== "string") return null;
   const lower = text.toLowerCase();
   if (
     lower.includes("hit your usage limit") ||
     lower.includes("you've hit your usage limit") ||
     lower.includes("insufficient_quota") ||
-    lower.includes("403 forbidden") ||
-    lower.includes("status 403") ||
+    (lower.includes("403") && lower.includes("quota")) ||
     lower.includes("rate_limit_exceeded") ||
     (lower.includes("usage limit") && (lower.includes("purchase more credits") || lower.includes("try again at")))
   ) {
@@ -1136,17 +983,16 @@ export function detectUsageLimit(text) {
   return null;
 }
 
-export function writeFleetUsageLimitMarker({ port, reason = "usage_limit", detail = "" }) {
+export function writeFleetUsageLimitMarker({port,provider,source,expiresAt,detail}) {
+  if (!provider || !detectUsageLimit(detail,source) || !(expiresAt>Date.now())) return false;
   try {
     fs.mkdirSync(INBOX, { recursive: true });
     const markerFile = path.join(INBOX, FLEET_USAGE_LIMIT_FILE);
     const body = {
       ts: ts(),
       port,
-      type: "usage_limit_exhausted",
-      reason,
-      detail: String(detail).slice(0, 500),
-      note: "CRITICAL: Codex API usage limit or 403/429 quota hit; entire fleet should stop immediately to preserve quota",
+      type:"usage_limit_exhausted", scope:"fleet", provider, source,
+      reason:"provider_quota",expires_at:new Date(expiresAt).toISOString(),
     };
     fs.writeFileSync(markerFile, JSON.stringify(body, null, 2) + "\n", "utf-8");
     log("warn", `wrote fleet usage limit marker to ${markerFile}`);
@@ -1156,10 +1002,8 @@ export function writeFleetUsageLimitMarker({ port, reason = "usage_limit", detai
 }
 
 // ---------- shared mutable state (module scope; read by signal handlers + main loop) ----------
-const state = { child: null, nudgesUsed: 0, turn: 0, consecutiveFailures: 0, stopping: false, baselineBalance: null };
+const state = { child: null, nudgesUsed: 0, turn: 0, consecutiveFailures: 0, stopping: false };
 
-// Daily target in USD (from prompt template: $5.00 completion quota per run)
-const DAILY_TARGET_USD = 5.00;
 
 function isResumeTurn() { return state.turn >= 2; }
 function sigNum(s) { return { SIGTERM: 15, SIGKILL: 9, SIGINT: 2 }[s] || 0; }
@@ -1181,14 +1025,12 @@ export function setupCodexStreams({
 
   if (child.stdout) {
     child.stdout.on("data", (chunk) => {
-      try {
-        fs.writeSync(stdoutFd, chunk);
-        fs.fdatasyncSync(stdoutFd);
-      } catch {}
       stdoutBuf += chunk.toString("utf-8");
       let idx;
       while ((idx = stdoutBuf.indexOf("\n")) !== -1) {
-        const line = stdoutBuf.slice(0, idx).trim();
+        const safeLine = redact(stdoutBuf.slice(0, idx));
+        fs.writeSync(stdoutFd, safeLine + "\n");
+        const line = safeLine.trim();
         stdoutBuf = stdoutBuf.slice(idx + 1);
         if (line) {
           if (line.includes("ACTION:") || line.includes("AGENT_ACTION:")) {
@@ -1228,14 +1070,12 @@ export function setupCodexStreams({
 
   if (child.stderr) {
     child.stderr.on("data", (chunk) => {
-      try {
-        fs.writeSync(stderrFd, chunk);
-        fs.fdatasyncSync(stderrFd);
-      } catch {}
       stderrBuf += chunk.toString("utf-8");
       let idx;
       while ((idx = stderrBuf.indexOf("\n")) !== -1) {
-        const line = stderrBuf.slice(0, idx).trim();
+        const safeLine = redact(stderrBuf.slice(0, idx));
+        fs.writeSync(stderrFd, safeLine + "\n");
+        const line = safeLine.trim();
         stderrBuf = stderrBuf.slice(idx + 1);
         if (line && (line.toLowerCase().includes("error") || line.toLowerCase().includes("fatal"))) {
           if (publisher) {
@@ -1253,8 +1093,10 @@ export function setupCodexStreams({
 
   return {
     close() {
+      if (stderrBuf) fs.writeSync(stderrFd, redact(stderrBuf));
+      if (stdoutBuf) fs.writeSync(stdoutFd, redact(stdoutBuf));
       if (stdoutBuf.trim()) {
-        const line = stdoutBuf.trim();
+        const line = redact(stdoutBuf.trim());
         if (line.includes("ACTION:") || line.includes("AGENT_ACTION:")) {
           log("info", `agent action: ${line}`);
           if (activePort) {
@@ -1322,13 +1164,13 @@ function runTurn(argsArr) {
 
     try {
       if (HARNESS === "dsh") {
+        if (PROVIDER === "unsloth-studio" && !process.env.UNSLOTH_STUDIO_API_KEY?.trim())
+          throw new Error("UNSLOTH_STUDIO_API_KEY is required for unsloth-studio");
         child = spawn("dsh", argsArr, {
           cwd: WS,
           stdio: ["ignore", "pipe", "pipe"],
           env: {
             ...buildAgentBidiEnv(PORT, agentBidiInterface),
-            SPARK_API_KEY: "spark-local",
-            UNSLOTH_STUDIO_API_KEY: process.env.UNSLOTH_STUDIO_API_KEY || "sk-unsloth-3806b3388ca2c8f925f8a2a7aeb78445",
             UNSLOTH_STUDIO_BASE_URL: process.env.UNSLOTH_STUDIO_BASE_URL || "http://tank.tail576f3e.ts.net:8888/v1",
             DSH_PERMISSION_MODE: "danger-full-access",
           },
@@ -1449,7 +1291,7 @@ async function finishClean(code) {
 }
 
 async function main() {
-  if (!PORT) { log("error", "missing --port"); process.exit(3); }
+  if (![3013, 3014].includes(PORT)) { log("error", "missing or inactive --port"); process.exit(3); }
   ensureDirs();
 
   // Reset/truncate logs on fresh driver deployment
@@ -1469,10 +1311,9 @@ async function main() {
     return;
   }
 
-  // Capture baseline balance BEFORE starting any turns to enable delta-based
-  // target verification. This prevents premature exit on stale/lifetime balances.
-  captureBaselineBalance();
-  appendStatus({ event: "start", note: `driver started for port ${PORT}` });
+  const opening = await captureBalance(PORT, driverBidi).catch(() => null);
+  appendStatus({event:"start", balance_usd:opening?.balance_usd ?? null,
+    earned_today_usd:opening?.earned_today_usd ?? null, opening_usd:opening?.opening_usd ?? null});
 
   const pub = getPublisher();
   if (pub) {
@@ -1520,13 +1361,6 @@ async function main() {
   const repeatedFastPathTarget = createRepeatedTargetGuard(3);
 
   while (true) {
-    // 0. Global circuit breaker: if another worker flagged usage limits, exit immediately to save quota
-    if (fs.existsSync(path.join(INBOX, FLEET_USAGE_LIMIT_FILE))) {
-      log("warn", "FLEET_USAGE_LIMIT_FILE detected -> clean exit to preserve quota");
-      finishClean(EXIT_USAGE_LIMIT);
-      return;
-    }
-
     // 1. Hard Turn Limit check: prevent runaway loops
     if (state.turn >= MAX_TURNS) {
       log("warn", `hard turn limit reached (${state.turn}/${MAX_TURNS}) -> fail-closed`);
@@ -1545,7 +1379,7 @@ async function main() {
     const turn = state.turn;
 
     // 2. Terminal check before each spawn: if the target marker already exists, stop cleanly.
-    if (targetReached()) {
+    if (await targetReached()) {
       log("info", "target_reached marker present -> clean exit");
       if (pub) {
         pub.publish({
@@ -1564,7 +1398,6 @@ async function main() {
     // evaluate and execute non-autoregressive responses to avoid heavy LLM turn overhead.
     if (ENABLE_FASTPATH) {
       try {
-        await enforcePlatformLock(PORT, bidiOptions({ log: (m) => log("warn", m) }));
         const recovery = await recoverNonSurveyPage(PORT);
         if (recovery.recovered) {
           log("info", "returned non-survey platform page to survey dashboard", recovery);
@@ -1594,6 +1427,10 @@ async function main() {
           let fastPathBounded = false;
           while (ENABLE_FASTPATH && (await isTargetPageActiveQuestionnaire(PORT))) {
             const fastRes = await attemptFastPath(PORT);
+            if (fastRes?.stop) {
+              log("info", "terminal_page", {reason:fastRes.reason});
+              return finishClean(fastRes.reason==="screenout_disqualification" ? EXIT_OK : EXIT_TECH_ISSUE);
+            }
             if (fastRes && !fastRes.handled && (fastRes.reason === "validation_unanswered" || fastRes.reason === "next_not_advancing")) {
               fastPathBounded = true;
               state.stuckNote = fastRes.reason === "validation_unanswered"
@@ -1621,7 +1458,7 @@ async function main() {
               event: "progress",
               note: `driver: fast-path handled question (${fastRes.optionClicked || "answered"}), paced ${fastRes.pacedMs}ms`,
             });
-            if (targetReached()) {
+            if (await targetReached()) {
               log("info", "target_reached marker present after fast-path -> clean exit");
               if (pub) {
                 pub.publish({
@@ -1639,7 +1476,7 @@ async function main() {
           }
           if (fastHandledCount > 0 && !fastPathBounded) {
             log("info", `system 1 fast-path answered ${fastHandledCount} question(s) without launching LLM turn`);
-            if (targetReached()) {
+            if (await targetReached()) {
               finishClean(EXIT_OK);
               return;
             }
@@ -1796,33 +1633,6 @@ async function main() {
       });
     }
 
-    // 3. Inspect outputs for OpenAI / Codex usage limits or 403 Forbidden
-    let usageLimitInfo = null;
-    if (fs.existsSync(AGENT_LOG)) {
-      try {
-        const out = fs.readFileSync(AGENT_LOG, "utf-8");
-        usageLimitInfo = detectUsageLimit(out);
-      } catch {}
-    }
-    if (!usageLimitInfo && fs.existsSync(AGENT_STDERR_LOG)) {
-      try {
-        const errOut = fs.readFileSync(AGENT_STDERR_LOG, "utf-8");
-        usageLimitInfo = detectUsageLimit(errOut);
-      } catch {}
-    }
-
-    if (usageLimitInfo) {
-      log("error", "Codex usage limit reached! Triggering fleet-wide circuit breaker.", usageLimitInfo);
-      writeFleetUsageLimitMarker({
-        port: PORT,
-        reason: "codex_usage_limit",
-        detail: usageLimitInfo.message,
-      });
-      writeTechIssue("usage_limit_reached", usageLimitInfo.message);
-      finishClean(EXIT_USAGE_LIMIT);
-      return;
-    }
-
     // 4. Consecutive failure guard
     if (res.code !== 0 && res.signal !== "SIGTERM" && res.signal !== "SIGINT") {
       if ((res.durationMs ?? 0) > 120000) {
@@ -1861,7 +1671,7 @@ async function main() {
       }
     }
 
-    if (hasIdleKeywords && !targetReached()) {
+    if (hasIdleKeywords && !await targetReached()) {
       writeIdleTodayMarker();
       log("info", "writing idle_today marker — no surveys available for this platform today");
       finishClean(EXIT_IDLE_NO_SURVEYS);
@@ -1885,7 +1695,7 @@ async function main() {
     }
 
     // 8. Terminal check: stop if target was reached
-    if (targetReached()) {
+    if (await targetReached()) {
       finishClean(EXIT_OK);
       return;
     }
@@ -1907,6 +1717,9 @@ async function main() {
 const __filename = fileURLToPath(import.meta.url);
 const isCLI = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 
-if (isCLI) {
+import { nativeCLI, selectedHarness } from "./native_harness.mjs";
+if (isCLI && selectedHarness()==="native") {
+  await nativeCLI(false);
+} else if (isCLI) {
   main().catch((e) => { log("error", "main() threw", { err: String(e?.stack || e) }); try { finishClean(3); } catch {} });
 }

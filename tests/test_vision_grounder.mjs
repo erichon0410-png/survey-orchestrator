@@ -23,7 +23,7 @@ describe("vision_grounder", () => {
   });
 
   it("vocaelaGround returns null on timeout", async () => {
-    const result = await vocaelaGround({
+    const result = await vocaelaGround({ approvedFixture:true,
       screenshot: Buffer.from("fake"),
       instruction: "click the Continue button",
       host: "127.0.0.1",
@@ -47,7 +47,7 @@ describe("vision_grounder", () => {
     });
     await new Promise(r => srv.listen(8081, r));
 
-    const result = await vocaelaGround({
+    const result = await vocaelaGround({ approvedFixture:true,
       screenshot: Buffer.from("fake"),
       instruction: "click the Continue button",
       host: "127.0.0.1",
@@ -74,7 +74,7 @@ describe("vision_grounder", () => {
     });
     await new Promise(r => srv.listen(8081, r));
 
-    const result = await vocaelaGround({
+    const result = await vocaelaGround({ approvedFixture:true,
       screenshot: Buffer.from("fake"),
       instruction: "click the Continue button",
       host: "127.0.0.1",

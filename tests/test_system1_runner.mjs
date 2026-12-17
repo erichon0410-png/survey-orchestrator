@@ -347,7 +347,7 @@ await test('6. tryExecuteFastPath standalone port invocation over BiDi session',
     assert.equal(fastResult.optionClicked, "Female");
     assert.equal(fastResult.nextClicked, true);
     assert.ok(commands.some(c => c.method === "script.evaluate"), "BiDi received evaluate command");
-    assert.ok(commands.some(c => c.method === "script.addPreloadScript"), "BiDi registered virtual cursor preload");
+    assert.ok(!commands.some(c => c.method === "script.addPreloadScript"));
     assert.equal(commands.filter(c => c.method === "input.performActions" && c.params.actions[0].actions.some(a => a.type === "pointerDown")).length, 2);
     assert.deepEqual(httpRequests, [], "must not request CDP target lists or create a WebDriver session");
   } finally {

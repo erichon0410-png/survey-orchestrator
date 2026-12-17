@@ -75,10 +75,10 @@ test('same-URL prescreener steps with reused input names each advance after all 
     window.step = 1; window.submissions = [];
     function render() {
       document.getElementById('steps').innerHTML = `<form>
-        <fieldset id="first"><legend>Choose a quadrant for step ${window.step}</legend>
+        <fieldset id="first"><legend>Please choose "Alpha" for step ${window.step}</legend>
           <label><input type="checkbox" id="alpha" name="q1">Alpha</label>
           <label><input type="checkbox" id="beta" name="q1">Beta</label></fieldset>
-        <fieldset id="second"><legend>Choose a constellation for step ${window.step}</legend>
+        <fieldset id="second"><legend>Please choose "Gamma" for step ${window.step}</legend>
           <label><input type="checkbox" id="gamma" name="q2">Gamma</label>
           <label><input type="checkbox" id="delta" name="q2">Delta</label></fieldset>
         <button type="submit" id="next">Next</button></form>`;
@@ -267,16 +267,14 @@ test('typed decisions refuse impossible cardinality and avoid disabled options',
   const h = await load(choicePage);
   h.questionGroups[0].options.find(o => o.id === 'female').disabled = true;
   const enabled = evaluateControls(h);
-  assert.equal(enabled.canHandle, true);
-  assert.equal(enabled.answer.optionId, h.questionGroups[0].options.find(o => o.id === 'male').optionId);
-  assert.equal(enabled.confidence, 0.75);
+  assert.equal(enabled.canHandle,false);
   const h2 = await load(checkboxPage);
   h2.questionGroups[0].validationConstraints.maxSelections = 1;
   const d = evaluateControls(h2);
   assert.equal(d.canHandle, false);
   assert.match(d.reason, /constraint|selection/);
 });
-test('unknown prescreener radio question is answered and verified without a model', async () => {
+test('unknown radio question remains unanswered', async () => {
   const h = await load(`<fieldset id="cosmic"><legend>Select the cosmic quadrant</legend>
     <label><input id="unavailable" name="cosmic" type="radio" disabled>Unavailable</label>
     <label><input id="none" name="cosmic" type="radio">None of the above</label>
@@ -284,12 +282,10 @@ test('unknown prescreener radio question is answered and verified without a mode
     <label><input id="beta" name="cosmic" type="radio">Option Beta</label></fieldset>`);
   const g = groupFor(h, 'single_choice');
   const d = evaluateControls(h);
-  assert.equal(d.confidence, 0.75);
-  assert.equal(d.answer.optionId, g.options.find(o => o.id === 'alpha').optionId);
-  const res = await runner.tryExecuteFastPath(0, { ...opts, bidi: client });
-  assert.equal(res.handled, true, JSON.stringify(res));
-  assert.equal(res.nextClicked, false);
-  assert.equal(await page.isChecked('#alpha'), true);
+  assert.equal(d.canHandle,false);
+  const res = await runner.tryExecuteFastPath(0, { ...opts, bidi:client });
+  assert.equal(res.handled,false);
+  assert.equal(await page.isChecked('#alpha'),false);
   assert.equal(await page.isChecked('#none'), false);
 });
 test('neural fallback preserves typed IDs for recognized groups', async () => {
@@ -342,7 +338,7 @@ test('dropdown persona match sets the stored value and dispatches bubbling input
   ]);
 });
 
-test('unmatched dropdown skips placeholders and disabled options, then executes and verifies the fallback', async () => {
+test('unmatched dropdown skips placeholders and disabled options, then abstains', async () => {
   const h = await load(`<label for="quadrant">Select the cosmic quadrant</label><select id="quadrant" required>
     <option value="">Choose</option><option value="-1">Select one</option>
     <option value="unavailable" disabled>Unavailable</option>
@@ -356,18 +352,10 @@ test('unmatched dropdown skips placeholders and disabled options, then executes 
   const alpha = g.options.find(o => o.value === 'alpha-store');
   assert.equal(alpha.optionId, 'quadrant:option:alpha-store:0');
   const d = evaluateControls(h);
-  assert.equal(d.canHandle, true);
-  assert.deepEqual(d.answer, { type:'single', optionId:alpha.optionId });
-  assert.equal(d.confidence, 0.75);
-  assert.equal(d.reason, 'dropdown_first_option_fallback');
+  assert.equal(d.canHandle,false);
   const result = await runner.tryExecuteFastPath(0, { ...opts, bidi:client });
-  assert.equal(result.handled, true, JSON.stringify(result));
-  assert.equal(result.nextClicked, false);
-  assert.ok(reads >= 3, 'must re-harvest to verify the selected option');
-  assert.equal(await page.inputValue('#quadrant'), 'alpha-store');
-  const observed = groupFor(await harvestControls(client, opts), 'dropdown');
-  assert.equal(observed.currentState.optionId, alpha.optionId);
-  assert.equal(observed.isComplete, true);
+  assert.equal(result.handled,false);
+  assert.equal(await page.inputValue('#quadrant'), '');
 });
 
 test('runner rejects a select change reverted by the page and never submits', async () => {
@@ -402,33 +390,22 @@ test('coordinate-only click keeps its exact viewport point instead of centering 
   const target = { x: 250, y: 200 };
   const result = await stealthClick(client, target, opts);
   assert.deepEqual({ x: result.x, y: result.y }, target);
-  assert.equal(await page.locator('#codex-virtual-cursor').count(), 1, 'movement installs the cursor for injected clients too');
+  assert.equal(await page.locator('#codex-virtual-cursor').count(), 0);
   assert.equal(await page.evaluate(() => scrollY), 0, 'raw viewport points must not scroll or retarget their background');
 });
-test('cursor overlay recovers after DOM replacement and repeated injection without stale listeners', async () => {
+test('input preserves markup and identity, focuses once and honours cancellation',async()=>{
   await page.goto('about:blank');
-  await load('<main>Question one</main>');
-  const inject = () => page.evaluate(`(${getVirtualCursorScript()})()`);
-  await inject();
-  await stealthMove(client, { x: 240, y: 180 }, opts);
-  await page.evaluate(() => { document.body.innerHTML = '<main>Question two</main>'; });
-  await inject();
-  await inject();
-  await stealthMove(client, { x: 260, y: 210 }, opts);
-  assert.equal(await page.locator('#codex-virtual-cursor').count(), 1);
-  await page.waitForFunction(() => {
-    const r = document.getElementById('codex-virtual-cursor')?.getBoundingClientRect();
-    return r && Math.abs(r.x - 260) < 1 && Math.abs(r.y - 210) < 1;
-  });
-  const state = await page.evaluate(() => {
-    const cursor = document.getElementById('codex-virtual-cursor');
-    const style = getComputedStyle(cursor);
-    const r = cursor.getBoundingClientRect();
-    return { display:style.display, visibility:style.visibility, inViewport:r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight };
-  });
-  assert.notEqual(state.display, 'none');
-  assert.equal(state.visibility, 'visible');
-  assert.equal(state.inViewport, true);
+  const snapshot=()=>page.evaluate(()=>[document.body.innerHTML,navigator.webdriver,navigator.languages,navigator.userAgent]);
+  for (const text of ['first','replacement']) {
+    await load('<button style="width:200px;height:100px">'+text+'</button>');
+    const before=await snapshot();
+    await page.evaluate(()=>{window.count=0; document.querySelector('button').onclick=()=>window.count++});
+    await page.evaluate('('+getVirtualCursorScript()+')()');
+    await stealthClick(client,{x:50,y:50},opts);
+    await assert.rejects(stealthClick(client,{x:50,y:50},{...opts,signal:AbortSignal.abort()}),/abort/i);
+    assert.deepEqual(await page.evaluate(()=>[count,document.activeElement.tagName]),[1,'BUTTON']);
+    assert.deepEqual(await snapshot(),before);
+  }
 });
 
 for (const widget of ['radio', 'checkbox']) {
@@ -837,3 +814,131 @@ test('interstitial start page on third-party host advances via next button click
 });
 
 test('generated harvester compiles', () => {assert.doesNotThrow(()=>new Function(getHarvestScript()));});
+
+test('account layout and feedback ID allow Next while a challenge prevents input',async()=>{
+  await page.setContent('<div class="account"><button id="feedback">Next</button></div>');
+  const snapshot=await page.evaluate(getHarvestScript());
+  assert.ok(snapshot.controls.find(c=>c.label==='Next').isSubmitOrNext);
+  await page.setContent('<h1>Verify you are human</h1><button onclick="document.title=1">Next</button>');
+  const blocked=await harvestControls(client,opts);
+  assert.equal(blocked.harvestAttempts,1);
+  assert.match(blocked.bodyText,/human/);
+  assert.notEqual(await page.title(),'1');
+});
+
+test('required textarea and invalid field prevent navigation until valid',async()=>{
+  await load('<textarea required id="essay"></textarea><button>Next</button>');
+  const guard=()=>runner.guardNextClick(client,opts);
+  assert.equal((await guard()).allow,false);
+  const h=await harvestControls(client,opts);
+  await runner.executeTypedAnswer(client,h.questionGroups[0],{type:'text',value:'Synthetic text'},opts);
+  assert.equal(await page.inputValue('#essay'),'Synthetic text');
+  await page.evaluate(()=>document.querySelector('textarea').setCustomValidity("Rejected"));
+  assert.equal((await guard()).allow,false);
+  await page.evaluate(()=>document.querySelector('textarea').setCustomValidity(""));
+  assert.equal((await guard()).allow,true);
+});
+
+test("a named checkbox list outside a form stays one question with its own Next",async()=>{
+  await page.setContent(`<div><p>Which colours? Select all that apply.</p><div>
+    <label><input name="colours" type="checkbox">Blue</label>
+    <label><input name="colours" type="checkbox">Green</label>
+    </div></div><button disabled>Next</button>
+    <button style="position:fixed;left:400px;top:10px">Start now</button>
+    <div style="position:fixed;left:400px;top:10px;width:200px;height:90px"></div><button>Chat</button>`);
+  const result=await harvestControls(client,opts);
+  assert.equal(result.questionGroups.length,1);
+  assert.equal(result.questionGroups[0].options.length,2);
+  assert.match(result.questionGroups[0].title,/Which colours/);
+  assert.equal(result.nextButton.label,"Next");
+  assert.equal(result.nextButton.disabled,true);
+});
+
+test("carousel groups and decorative radio copies aren't extra answers",async()=>{
+  await page.setContent(`<ul><li role="group"><a href="/survey-click/v2" class="survey-card-content_surveyCardLink__123">Survey Link</a><button></button></li></ul>
+    <p>Choose a shape</p><div>
+    <label><div><input type="radio" name="shape"><div role="radio"></div></div>Circle</label>
+    <label><div><input type="radio" name="shape"><div role="radio"></div></div>Square</label></div>`);
+  const result=await harvestControls(client,opts);
+  assert.equal(result.questionGroups.length,1);
+  assert.equal(result.questionGroups[0].options.length,2);
+});
+
+test("a radiogroup wraps a question without becoming an answer itself",async()=>{
+  await page.setContent(`<div role="radiogroup" aria-label="Shape"><label><input type="radio" name="shape">Circle</label><label><input type="radio" name="shape">Square</label></div>`);
+  const result=await harvestControls(client,opts);
+  assert.equal(result.questionGroups.length,1);
+  assert.equal(result.questionGroups[0].options.length,2);
+});
+
+test('unfamiliar controls retain row context and recheck viewport targets', async () => {
+  const { interactionPoint } = await import('../scripts/adaptive_harvest.mjs');
+  const row = (name, value) => `<section>${name}<div><input type="text" hidden value="${value}">
+    <div><span>1</span><span>2</span></div></div></section>`;
+  await page.setContent(`<style>span{display:inline-block;padding:20px;cursor:pointer}section{height:120vh}</style>
+    ${row('First statement','2')}${row('Second statement','private-value')}`);
+  assert.ok(!(await page.evaluate(getHarvestScript())).controls.some(c=>c.adaptive));
+  const controls = (await page.evaluate(getHarvestScript({explore:true}))).controls.filter(c=>c.adaptive);
+  assert.deepEqual(controls.map(c=>c.selected), [false,true,false,false]);
+  assert.ok(!JSON.stringify(controls).includes('private-value'));
+  assert.match(controls[1].context,/First statement/);
+  const last = controls.at(-1);
+  assert.match(last.context,/Second statement/);
+  assert.equal(last.onScreen,false);
+  const locate = () => page.evaluate(`(${interactionPoint})(${JSON.stringify(last.selector)}, "2")`);
+  assert.ok(await locate());
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend','<aside style="position:fixed;inset:0"></aside>'));
+  assert.equal(await locate(),null);
+});
+
+test('adaptive harvester detects visual-style-only selection outliers without false positives on varied styles', async () => {
+  await page.setContent(`
+    <style>
+      .row { display:flex; gap:8px; margin:8px 0; }
+      .opt { padding:10px 14px; cursor:pointer; background:rgb(240,240,240); color:rgb(17,17,17); border:1px solid rgb(204,204,204); }
+      .opt.hit { background:rgb(17,34,51); color:rgb(255,255,255); border:2px solid rgb(0,85,170); }
+      .rainbow { padding:10px; cursor:pointer; }
+    </style>
+    <div id="grid">
+      <div><p>Row one statement</p><div class="row"><div class="opt">1</div><div class="opt">2</div><div class="opt">3</div><div class="opt hit">4</div></div></div>
+      <div><p>Row two statement</p><div class="row"><div class="opt">1</div><div class="opt hit">2</div><div class="opt">3</div><div class="opt">4</div></div></div>
+      <div><p>Row three statement</p><div class="row"><div class="opt">1</div><div class="opt">2</div><div class="opt">3</div><div class="opt">4</div></div></div>
+    </div>
+    <div class="row" id="rainbow">
+      <div class="rainbow" style="background:rgb(200,40,40)">Red</div>
+      <div class="rainbow" style="background:rgb(40,160,40)">Green</div>
+      <div class="rainbow" style="background:rgb(40,40,200)">Blue</div>
+      <div class="rainbow" style="background:rgb(200,180,40)">Yellow</div>
+    </div>
+  `);
+  const controls = (await page.evaluate(getHarvestScript({ explore: true }))).controls.filter(c => c.adaptive);
+  const grid = controls.slice(0, 12);
+  assert.deepEqual(
+    grid.map(c => c.selected),
+    [false, false, false, true, false, true, false, false, false, false, false, false],
+  );
+  const rainbow = controls.slice(12);
+  assert.deepEqual(rainbow.map(c => c.selected), [false, false, false, false]);
+});
+
+test('adaptive harvester collects >100 candidates, scroll state, and composite clickable boxes', async () => {
+  const { interactionPoint } = await import('../scripts/adaptive_harvest.mjs');
+  const rows = Array.from({ length: 26 }, (_, r) =>
+    `<section>Row ${r + 1}<div style="display:flex;gap:4px">${Array.from({ length: 5 }, (_, c) => `<span style="cursor:pointer;padding:6px">${c + 1}</span>`).join('')}</div></section>`
+  ).join('');
+  await page.setContent(`
+    <div id="scroller" style="height:200px;overflow-y:auto">${rows}</div>
+    <div id="comp" style="cursor:pointer;display:inline-block;padding:12px"><span>Confirm Tile</span></div>
+  `);
+  await page.evaluate(() => { document.getElementById('scroller').scrollTop = 75; });
+  const harvested = await page.evaluate(getHarvestScript({ explore: true }));
+  const adaptive = harvested.controls.filter(c => c.adaptive);
+  assert.ok(adaptive.length >= 131, `expected >=131 adaptive controls, got ${adaptive.length}`);
+  const tile = adaptive.find(c => c.label === 'Confirm Tile');
+  assert.ok(tile, 'expected composite container candidate');
+  assert.ok(Array.isArray(harvested.scroll?.containers) && harvested.scroll.containers.some(s => s > 0));
+  const locateTile = () => page.evaluate(`(${interactionPoint})(${JSON.stringify(tile.selector)}, "Confirm Tile")`);
+  assert.ok(await locateTile());
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0"></div>'));
+  assert.equal(await locateTile(), null);
+});

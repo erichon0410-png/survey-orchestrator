@@ -28,8 +28,8 @@ export const MEI_LIN_CHEN_PERSONA = {
     county: "Franklin / Delaware",
   },
   emails: {
-    swagbucks: "erichong0410@gmail.com",
-    surveyjunkie: "nupkill64@gmail.com",
+    swagbucks: "account@example.invalid",
+    surveyjunkie: "account@example.invalid",
   },
   marital_status: "Married",
   homeownership: "Homeowner (single-family home)",
@@ -78,24 +78,6 @@ export const MEI_LIN_CHEN_PERSONA = {
     religion: "Bible inspired but not literal; not particularly religious",
     firearms_at_home: "No",
     spanking: "Strongly against",
-  },
-  health: {
-    dermatology: [
-      "Acne",
-      "Baldness/hair loss/alopecia",
-      "Eczema",
-      "Hyperhidrosis",
-    ],
-    neurological_disorders: [
-      "Autism",
-      "Migraines",
-      "Multiple sclerosis",
-      "Seizures",
-      "Stroke",
-      "Other Neurological/nervous system disorder",
-    ],
-    diabetes_thyroid: ["Type 1 diabetes"],
-    household_illnesses: ["High Cholesterol", "Hypertension"],
   },
   automotive: {
     owns_motorcycle: false,
@@ -233,6 +215,7 @@ function parseIncomeRange(label) {
  * @returns {Object|null}
  */
 export function decideChoice(questionText, options, persona = MEI_LIN_CHEN_PERSONA) {
+  if (/diagnos|illness|medical condition|diabetes|neurological|dermatology/i.test(questionText)) return null;
   const normOpts = normalizeOptions(options);
   if (normOpts.length === 0) return null;
 
@@ -844,50 +827,6 @@ export function decideChoice(questionText, options, persona = MEI_LIN_CHEN_PERSO
     }
   }
 
-  // 24. HEALTH & MEDICAL CONDITIONS (Dermatology, Neurological, Diabetes, Household)
-  const isDermQ = /\b(dermatology|skin\s*conditions?)\b/i.test(qLower);
-  if (isDermQ) {
-    const dermPats = [/\bacne\b/i, /\bbaldness|hair\s*loss|alopecia\b/i, /\beczema\b/i, /\bhyperhidrosis\b/i];
-    for (const pat of dermPats) {
-      const match = normOpts.find((o) => pat.test(o.label));
-      if (match) {
-        return makeDecision(match.label, match.index, 0.98, `Matched dermatology condition: ${match.label}`, "choice");
-      }
-    }
-  }
-
-  const isDiabetesQ = /\b(diabetes|thyroid|obesity)\b/i.test(qLower);
-  if (isDiabetesQ) {
-    const match = normOpts.find((o) => /\btype\s*1\s*diabetes\b/i.test(o.label));
-    if (match) {
-      return makeDecision(match.label, match.index, 0.98, `Matched diabetes/thyroid condition: ${match.label}`, "choice");
-    }
-  }
-
-  const isNeuroQ = /\b(neurological|nervous\s*system|migraines?|multiple\s*sclerosis|\bms\b|seizures?|stroke|autism)\b/i.test(qLower);
-  if (isNeuroQ) {
-    const neuroPats = [/\bautism\b/i, /\bmigraines?\b/i, /\bmultiple\s*sclerosis|\bms\b/i, /\bseizures?\b/i, /\bstroke\b/i, /\bother\b/i];
-    for (const pat of neuroPats) {
-      const match = normOpts.find((o) => pat.test(o.label));
-      if (match) {
-        return makeDecision(match.label, match.index, 0.98, `Matched neurological condition: ${match.label}`, "choice");
-      }
-    }
-  }
-
-  const isHhIllnessQ = /\b(else\s*in\s*your\s*household|anyone\s*else.*household.*(?:diagnosed|illness|condition))\b/i.test(qLower);
-  if (isHhIllnessQ) {
-    const match = normOpts.find((o) => /\bhigh\s*cholesterol\b/i.test(o.label)) ||
-                  normOpts.find((o) => /\bhypertension\b/i.test(o.label));
-    if (match) {
-      return makeDecision(match.label, match.index, 0.98, `Matched household condition: ${match.label}`, "choice");
-    }
-    const noneMatch = normOpts.find((o) => /^none\b|none of the above/i.test(o.label));
-    if (noneMatch) {
-      return makeDecision(noneMatch.label, noneMatch.index, 0.95, `Matched household condition: None`, "choice");
-    }
-  }
-
   // 25. AUTOMOTIVE DECISIONS & VEHICLES OWNED
   const isAutoDmQ = /\b(automotive|vehicles?)\b/i.test(qLower) && /\b(decision\s*maker|primary\s*decision)\b/i.test(qLower);
   if (isAutoDmQ) {
@@ -966,6 +905,7 @@ export function decideChoice(questionText, options, persona = MEI_LIN_CHEN_PERSO
  * @returns {Object|null}
  */
 export function decideNoul(questionText, options, persona = MEI_LIN_CHEN_PERSONA) {
+  if (/diagnos|illness|medical condition|diabetes|neurological|dermatology/i.test(questionText)) return null;
   const normOpts = normalizeOptions(options);
   if (normOpts.length === 0) return null;
 
@@ -1030,20 +970,6 @@ export function decideNoul(questionText, options, persona = MEI_LIN_CHEN_PERSONA
     }
   }
 
-  // 6. Medical & neurological conditions
-  if (/\b(neurological|nervous\s*system|dermatology|skin\s*conditions?|diabetes|migraines?|autism|multiple\s*sclerosis)\b/i.test(qLower)) {
-    if (/\b(else\s*in\s*(?:your\s*)?household|other\s*household\s*member)\b/i.test(qLower) && !/\b(high cholesterol|hypertension)\b/i.test(qLower)) {
-      const noneOpt = normOpts.find((o) => /^no\b|none/i.test(o.label));
-      if (noneOpt) {
-        return makeDecision(noneOpt.label, noneOpt.index, 0.95, "Household other medical conditions: None", "noul");
-      }
-    }
-    const yesOpt = normOpts.find((o) => /^yes\b/i.test(o.label));
-    if (yesOpt) {
-      return makeDecision(yesOpt.label, yesOpt.index, 0.96, "Medical/neurological condition: Yes (diagnosed/caregiver)", "noul");
-    }
-  }
-
   // 6b. Education industry work
   if (/\b(work|employed)\b/i.test(qLower) && /\beducation\b/i.test(qLower)) {
     const noOpt = normOpts.find((o) => /^no\b|don'?t\s*work/i.test(o.label));
@@ -1075,8 +1001,7 @@ export function decideNoul(questionText, options, persona = MEI_LIN_CHEN_PERSONA
     if (/\b(oppose data center|against data center)\b/i.test(qLower)) {
       return makeDecision(noOpt.label, noOpt.index, 0.92, "Oppose data center: No (supports oversight)", "noul");
     }
-    // Default positive qualification
-    return makeDecision(yesOpt.label, yesOpt.index, 0.88, "Default binary qualification: Yes", "noul");
+    return null;
   }
 
   return null;
@@ -1091,6 +1016,7 @@ export function decideNoul(questionText, options, persona = MEI_LIN_CHEN_PERSONA
  * @returns {Object|null}
  */
 export function decideScore(questionText, options, persona = MEI_LIN_CHEN_PERSONA) {
+  if (/diagnos|illness|medical condition|diabetes|neurological|dermatology/i.test(questionText)) return null;
   const normOpts = normalizeOptions(options);
   if (normOpts.length < 3) return null;
 
@@ -1473,16 +1399,7 @@ function evaluateControlsLegacy(harvested, persona = MEI_LIN_CHEN_PERSONA) {
           reason,
         };
       }
-      const isNum = textControl.type === "number" || /\b(number|how many|count|quantity|numeric)\b/i.test(qLower);
-      const fallbackVal = isNum ? "1" : (/\b(why|explain|tell us|comments?|thoughts?|feedback|opinion)\b/i.test(qLower) ? "Good quality and provides great value for my family." : "None");
-      return {
-        canHandle: true,
-        type: "text",
-        textValue: fallbackVal,
-        targetControl: textControl,
-        confidence: 0.75,
-        reason: isNum ? "numeric_input_safe_fallback" : "text_input_safe_fallback",
-      };
+      return { canHandle:false, reason:"unknown" };
     }
     return { canHandle: false };
   }
@@ -1582,36 +1499,7 @@ function evaluateTypedGroup(group, persona) {
     const positive = options.find(o => /^agree$|^satisfied$|^likely$/i.test(o.label || ''));
     if (positive) legacy = { canHandle: true, targetControl: positive, confidence: 0.9, reason: 'binary_opinion_scale' };
   }
-  // Native dropdowns already expose enabled options with stable IDs and stored values.
-  // Preserve persona/attention-check matches; otherwise use the first enabled option.
-  if (!legacy.canHandle && (group.semanticType === 'dropdown' || group.widgetType === 'select')) {
-    legacy = { canHandle: true, targetControl: options[0], confidence: 0.75, reason: 'dropdown_first_option_fallback' };
-  }
-  // Single-choice questions need the same last-resort answer as checkboxes.
-  // Enabled options are already filtered above; never default to an exclusive choice.
-  if (!legacy.canHandle && group.semanticType === 'single_choice') {
-    const first = options.find(o => !o.exclusive);
-    if (first) legacy = { canHandle: true, targetControl: first, confidence: 0.75, reason: 'single_choice_first_option_fallback' };
-  }
-  // Multi-choice fallback: when no demographic/heuristic match fires, pick the
-  // first non-exclusive option so the question is answered rather than skipped.
-  if (!legacy.canHandle && (group.semanticType === 'multi_choice' || group.multiple)) {
-    const first = options.find(o => !o.exclusive);
-    if (first) legacy = { canHandle: true, targetControl: first, confidence: 0.75, reason: 'multi_choice_first_option_fallback' };
-  }
-  if (!legacy.canHandle && group.semanticType === 'numeric') {
-    const c = group.validationConstraints || {};
-    const val = c.min !== undefined && c.min > 0 ? String(c.min) : "1";
-    return typedDecision(group, { type: 'text', value: val }, 0.75, 'numeric_fallback_value');
-  }
-  if (!legacy.canHandle && group.semanticType === 'text') {
-    const hasTextArea = group.widgetType === 'textarea' || options.some(o => o.tag === 'textarea');
-    if (hasTextArea) return { canHandle: false, reason: 'needs_system2' };
-    const defaultText = /why|explain|reason|opinion|comment|feedback/i.test(question)
-      ? "Good quality and provides great value for my family."
-      : "None";
-    return typedDecision(group, { type: 'text', value: defaultText }, 0.75, 'text_fallback_value');
-  }
+  if (!legacy.canHandle) return {canHandle:false, reason:"needs_system2"};
   if (legacy.canHandle && (group.semanticType === 'multi_choice' || group.multiple)) {
     let chosen = legacy.targetControls?.length ? [...legacy.targetControls] : [legacy.targetControl];
     const min = group.validationConstraints?.minSelections ?? (group.validationConstraints?.required ? 1 : 0);
@@ -1662,122 +1550,24 @@ export function normalizeUnslothModel(model) {
 }
 
 export async function queryUnslothSystemOne(state, questions, options = {}) {
-  const baseUrl = options.baseUrl || process.env.UNSLOTH_STUDIO_BASE_URL || "http://tank.tail576f3e.ts.net:8888";
-  const apiKey = options.apiKey || process.env.UNSLOTH_STUDIO_API_KEY || "sk-unsloth-3806b3388ca2c8f925f8a2a7aeb78445";
-  const systemOneModel = options.systemOneModel || process.env.UNSLOTH_SYSTEMONE_MODEL || "laya-english";
-  const chatModel = normalizeUnslothModel(options.chatModel || options.model || process.env.UNSLOTH_CHAT_MODEL || "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF");
-  const timeoutMs = options.timeoutMs ?? 60000;
-
-  const questionKey = Object.keys(questions)[0] || "q";
-  const q = questions[questionKey] || {};
-  const instructions = String(q.instructions || "").toLowerCase();
-  const isAttentionCheck = /\b(paying attention|attention check|select the (number|color|word|animal)|not a (color|animal|number)|trap question)\b/i.test(instructions);
-
-  // Try /v1/systemone (Laya ~100ms ultra-fast classifier) first if NOT an attention check
-  if (!isAttentionCheck && !options.skipSystemOne) {
-    const systemOneUrl = options.endpoint || `${baseUrl}/v1/systemone`;
-    try {
-      const res = await fetch(systemOneUrl, {
-        method: "POST",
-        headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: systemOneModel, state, questions }),
-        signal: AbortSignal.timeout(Math.min(timeoutMs, 4000)),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const ans = data?.answers?.[questionKey];
-        const prob = ans?.probabilities?.[ans?.choice] ?? ans?.confidence ?? 0;
-        const numCriteria = Object.keys(q.criteria || {}).length || 4;
-        const threshold = Math.max(0.20, 0.85 / numCriteria);
-        if (ans?.choice && prob >= threshold) {
-          return data;
-        }
-      }
-    } catch (err) {
-      // Fall through to chat completions fallback
-    }
-  }
-
-  // Fallback / Attention Check: use /v1/chat/completions with ukisai/Swift-Qwen3.8-27b
-  const optionLabels = Object.keys(q.criteria || {});
-  const numberedOptions = optionLabels.map((lbl, i) => `${i + 1}. ${lbl}`).join("\n");
-
-  const systemPrompt = `You are a survey respondent participating in online research to earn rewards.
-Answer questions realistically matching the respondent profile below.
-CRITICAL RULES:
-1. Identify and avoid attention traps / fake items (e.g. impossible claims like performing for 500k people, non-existent towns, fake shows).
-2. For normal activity / product / media lists, pick realistic, common items that fit an active adult.
-3. For conflict-of-interest screener questions (e.g. asking if you or family work in marketing, market research, advertising, media, PR), ALWAYS choose "None of the above" or "No". For normal product/interest lists, choose realistic positive options.
-4. Reply with ONLY the option number (e.g. "2"), nothing else. No explanation.
-
-Profile: ${state}`;
-  const userPrompt = `Question: ${q.instructions || "Select the best option."}\n\nOptions:\n${numberedOptions}\n\nReply with ONLY the number of the best option.`;
-
-  const chatRes = await fetch(`${baseUrl}/v1/chat/completions`, {
-    method: "POST",
-    headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: chatModel,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-      max_tokens: 1024,
-      temperature: 0.1,
-    }),
-    signal: AbortSignal.timeout(timeoutMs),
+  const apiKey = options.apiKey || process.env.UNSLOTH_STUDIO_API_KEY;
+  if (!apiKey?.trim()) throw new Error("UNSLOTH_STUDIO_API_KEY is required for unsloth-studio");
+  const base = options.baseUrl || process.env.UNSLOTH_STUDIO_BASE_URL;
+  const endpoint = options.endpoint || (base && new URL("/v1/systemone",base).href);
+  const model = options.systemOneModel || process.env.UNSLOTH_SYSTEMONE_MODEL;
+  if (!endpoint || !model) throw new Error("Configure the Unsloth endpoint and model");
+  const body = JSON.stringify({model,state,questions});
+  if (await options.approvePayload?.(endpoint,body) !== true)
+    throw new Error("Unapproved provider payload");
+  const response = await fetch(endpoint, {
+    method:"POST", redirect:"error", body,
+    headers:{Authorization:"Bearer "+apiKey, "Content-Type":"application/json"},
+    signal:options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 4000),
   });
-
-  if (!chatRes.ok) {
-    const errorText = await chatRes.text().catch(() => "");
-    throw new Error(`Chat completions HTTP ${chatRes.status}: ${errorText}`);
-  }
-
-  const chatData = await chatRes.json();
-  const msg = chatData.choices?.[0]?.message || {};
-  let rawContent = (msg.content || "").trim();
-  let chosenIdx = -1;
-
-  if (rawContent) {
-    const numMatch = rawContent.match(/\b(\d+)\b/);
-    if (numMatch) {
-      chosenIdx = parseInt(numMatch[1], 10) - 1;
-    } else {
-      const lower = rawContent.toLowerCase();
-      chosenIdx = optionLabels.findIndex(l => lower.includes(l.toLowerCase()) || l.toLowerCase().includes(lower));
-    }
-  }
-
-  if (chosenIdx < 0 && msg.reasoning_content) {
-    const rc = msg.reasoning_content;
-    const matchEnd = rc.match(/(?:output|choose|select|pick|answer|option)\s*[:=]?\s*(\d+)/i) || rc.match(/\b(\d+)\b[^\d]*$/);
-    if (matchEnd) {
-      chosenIdx = parseInt(matchEnd[1], 10) - 1;
-    }
-  }
-
-  if (chosenIdx < 0 || chosenIdx >= optionLabels.length) {
-    throw new Error(`Chat response did not map to valid option: "${rawContent || msg.reasoning_content?.slice(0, 100)}"`);
-  }
-
-  return {
-    model: chatData.model || chatModel,
-    answers: {
-      [questionKey]: {
-        type: "choice",
-        choice: optionLabels[chosenIdx],
-        confidence: 0.85,
-        probabilities: {
-          [optionLabels[chosenIdx]]: 0.85,
-        },
-      },
-    },
-  };
+  if (!response.ok) throw new Error("Provider HTTP "+response.status);
+  return response.json();
 }
 
-/**
- * Evaluates candidate controls using the live Laya neural model served by Unsloth Studio.
- */
 async function evaluateControlsNeuralLegacy(harvested, persona = MEI_LIN_CHEN_PERSONA, options = {}) {
   const controls = Array.isArray(harvested) ? harvested : harvested?.controls || [];
   const questionText = typeof harvested?.question === "string" ? harvested.question : (options.questionText || "");

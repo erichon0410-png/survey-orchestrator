@@ -3,17 +3,11 @@
 export const PORT_TO_CHANNEL = {
   3013: "discord:#agent-3013",
   3014: "discord:#agent-3014",
-  3015: "discord:#agent-3015",
-  3016: "discord:#agent-3016",
-  3017: "discord:#agent-3017",
 };
 
 export const PORT_TO_PLATFORM = {
   3013: "SurveyJunkie",
   3014: "Swagbucks",
-  3015: "SurveyJunkie",
-  3016: "SurveyJunkie",
-  3017: "Swagbucks (2)",
 };
 
 export function generateFleetDigests(events, options = {}) {
@@ -21,7 +15,7 @@ export function generateFleetDigests(events, options = {}) {
   const perPort = new Map();
 
   // Initialize all known ports
-  for (const port of [3013, 3014, 3015, 3016, 3017]) {
+  for (const port of [3013, 3014]) {
     perPort.set(port, {
       port,
       channel: PORT_TO_CHANNEL[port],
@@ -109,7 +103,7 @@ export function generateFleetDigests(events, options = {}) {
 
 | Port | Platform | 5m Earnings | Status |
 | :--- | :--- | :--- | :--- |
-${[3013, 3014, 3015, 3016, 3017]
+${[3013, 3014]
   .map((p) => {
     const d = perPort.get(p);
     const status = d.errors.length > 0 ? "⚠️ Blocker" : d.completions.length > 0 ? "🎉 Completed" : d.hasActivity ? "🟢 Working" : "⚪ Idle";

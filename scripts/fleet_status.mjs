@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/fleet_status.mjs — Comprehensive status inspector for the 5-port survey fleet.
+// scripts/fleet_status.mjs — Comprehensive status inspector for the two-port survey fleet.
 //
 // Inspects and reports:
 // 1. Supervisor status & PID
@@ -12,6 +12,9 @@
 //    - Status markers (target-reached, idle-today, restart-capped)
 //    - Last recorded event, timestamp, and balance
 
+import { accountingTime } from "./balance_accounting.mjs";
+import { hasVerifiedTarget, latestObservation } from "./earnings_sync.mjs";
+import { dataPaths } from "./data_paths.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,18 +23,12 @@ import { checkWebDriverStatus, withBidiClient } from "./cdp_readonly.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const LOGS_DIR = path.join(ROOT, "logs");
-const INBOX = path.join(ROOT, "reports", "inbox");
-const PROCESSED = path.join(ROOT, "reports", "processed");
+const LOGS_DIR = dataPaths(ROOT).logs;
+const INBOX = path.join(dataPaths(ROOT).reports, "inbox");
+const PROCESSED = path.join(dataPaths(ROOT).reports, "processed");
 const USAGE_LIMIT_FILE = path.join(INBOX, "FLEET_USAGE_LIMIT_EXHAUSTED.json");
 
-const FLEET_CONFIG = [
-  { port: 3013, platform: "SurveyJunkie", container: "SurveyCompleter-gmail-03" },
-  { port: 3014, platform: "Swagbucks", container: "SurveyCompleter-gmail-04" },
-  { port: 3015, platform: "SurveyJunkie", container: "SurveyCompleter-gmail-05" },
-  { port: 3016, platform: "SurveyJunkie", container: "SurveyCompleter-gmail-06" },
-  { port: 3017, platform: "Swagbucks 2", container: "SurveyCompleter-gmail-07" },
-];
+import { FLEET as FLEET_CONFIG, isContainerRunning } from "./fleet_registry.mjs";
 
 function getPsLines() {
   try {
@@ -61,15 +58,6 @@ function getDriverPid(port, psLines) {
     }
   }
   return null;
-}
-
-function isContainerRunning(containerName) {
-  try {
-    const res = execSync(`docker inspect -f '{{.State.Running}}' ${containerName} 2>/dev/null`, { encoding: "utf8" }).trim();
-    return res === "true";
-  } catch {
-    return false;
-  }
 }
 
 export async function checkBidiOnline(port, options = {}) {
@@ -109,10 +97,6 @@ function readAgentStatusLog(port) {
   const statusLog = path.join(LOGS_DIR, `agent_${port}_status.jsonl`);
   let lastEvent = null;
   let lastTs = null;
-  let totalUsd = 0;
-  let totalRaw = 0;
-  let balance = null;
-
   if (fs.existsSync(statusLog)) {
     try {
       const lines = fs.readFileSync(statusLog, "utf8").trim().split("\n");
@@ -125,18 +109,12 @@ function readAgentStatusLog(port) {
             lastEvent = entry.event;
             lastTs = entry.ts;
           }
-          if (balance === null && entry.balance !== undefined) {
-            balance = entry.balance;
-          }
-          if (!totalUsd && (entry.total_usd !== undefined || entry.totalUsd !== undefined)) {
-            totalUsd = entry.total_usd ?? entry.totalUsd ?? 0;
-          }
-          if (lastEvent && balance !== null) break;
+          if (lastEvent) break;
         } catch {}
       }
     } catch {}
   }
-  return { lastEvent, lastTs, balance, totalUsd };
+  return { lastEvent, lastTs };
 }
 
 export async function getFleetStatus() {
@@ -163,13 +141,16 @@ export async function getFleetStatus() {
     const containerRunning = isContainerRunning(cfg.container);
     const bidiAlive = containerRunning ? await checkBidiOnline(cfg.port) : false;
     const driverPid = getDriverPid(cfg.port, psLines);
-    const targetReached = findFileMarker(cfg.port, "target_reached");
+    const targetReached = hasVerifiedTarget(cfg.port);
     const idleToday = findFileMarker(cfg.port, "idle_today", [INBOX]);
     const restartCap = findFileMarker(cfg.port, "restart_cap_active", [INBOX]);
-    const { lastEvent, lastTs, balance, totalUsd } = readAgentStatusLog(cfg.port);
+    const { lastEvent, lastTs } = readAgentStatusLog(cfg.port);
+    const row = latestObservation(cfg.port);
+    const balance = row?.balance_usd ?? null;
+    const totalUsd = row?.date === accountingTime().date ? row.earned_today_usd : null;
 
     let state = "stopped";
-    if (targetReached.found) state = "TARGET_REACHED";
+    if (targetReached) state = "TARGET_REACHED";
     else if (idleToday.found) state = "IDLE_TODAY";
     else if (restartCap.found) state = "RESTART_CAPPED";
     else if (driverPid) state = "ACTIVE";
@@ -182,7 +163,7 @@ export async function getFleetStatus() {
       bidiAlive,
       driverPid,
       state,
-      targetReached: targetReached.found,
+      targetReached: targetReached,
       idleToday: idleToday.found,
       restartCap: restartCap.found,
       balance,

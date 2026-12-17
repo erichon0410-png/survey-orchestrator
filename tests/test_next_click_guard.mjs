@@ -31,8 +31,19 @@ resetNextGuard();
 const strict = await guardNextClick(mk({ ...clean, unansweredRadio: ["q1"] }), { strict: true });
 assert.equal(strict.allow, false);
 
-// Scan failure must never block.
+// A failed scan cannot establish that navigation is safe.
 resetNextGuard();
-assert.equal((await guardNextClick(async () => { throw new Error("cdp down"); })).allow, true);
+assert.equal((await guardNextClick(async () => { throw new Error("cdp down"); })).allow, false);
 
 console.log("PASS test_next_click_guard");
+
+resetNextGuard();
+for (const issue of [{errors:["Required"]},{textHit:"Required"},{invalid:true},{emptyRequired:["field"]}])
+  assert.equal((await guardNextClick(mk({...clean,...issue}))).allow,false);
+const check=(port,context,sig='first')=>guardNextClick(mk({...clean,sig}),{port,context}).then(r=>r.allow);
+assert.ok(await check(3013,"a"));
+assert.ok(await check(3013,"a"));
+assert.ok(await check(3014,"a"));
+assert.ok(await check(3013,"b"));
+assert.ok(await check(3013,"a","second"));
+assert.equal(await check(3013,"a"),false);

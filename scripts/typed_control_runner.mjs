@@ -136,6 +136,68 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
     if (!control) throw new Error('missing_control');
     const context = resolveTarget(control, options).contextId;
     const actions = browserActions(client, context);
+
+    // Real BiDi keyboard typing for text/numeric inputs when preferKeyboardTyping is enabled.
+    const canTypeViaBidi = options.preferKeyboardTyping === true && typeof client?.type === 'function' &&
+      current.widgetType === 'input' && !['date', 'datetime-local', 'month', 'week', 'time', 'range'].includes(control.type);
+    if (canTypeViaBidi) {
+      const prep = await actions.evaluate(`(() => {
+        let inp = document.querySelector(${JSON.stringify(control.selector || current.selector)});
+        if (!inp) return { ok:false, reason:'missing_or_disabled_input' };
+        if (!(inp instanceof HTMLInputElement || inp instanceof HTMLTextAreaElement)) {
+          inp = inp.querySelector('input, textarea') || inp;
+        }
+        if (!(inp instanceof HTMLInputElement || inp instanceof HTMLTextAreaElement)) {
+          return { ok:false, reason:'fallback_native' };
+        }
+        if (inp.disabled || inp.readOnly || inp.getAttribute('aria-disabled') === 'true') {
+          return { ok:false, reason:'missing_or_disabled_input' };
+        }
+        inp.scrollIntoView({ behavior:'instant', block:'center', inline:'center' });
+        const r = inp.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return { ok:false, reason:'missing_or_disabled_input' };
+        const prev = inp.value || '';
+        if (prev) {
+          const prototype = inp instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+          if (setter) setter.call(inp, '');
+          else inp.value = '';
+          inp.dispatchEvent(new Event('input', { bubbles:true }));
+        }
+        return { ok:true, box:{ x:Math.max(0, r.left), y:Math.max(0, r.top), w:Math.min(innerWidth, r.right) - Math.max(0, r.left), h:Math.min(innerHeight, r.bottom) - Math.max(0, r.top), isCenter:false } };
+      })()`);
+      if (prep?.ok && prep.box && prep.box.w > 0 && prep.box.h > 0) {
+        const focusPt = calculateJitter(prep.box, options.jitterFactor ?? 0.3);
+        await stealthClick(client, focusPt, { ...options, context });
+        await actions.evaluate(`(() => {
+          let inp = document.querySelector(${JSON.stringify(control.selector || current.selector)});
+          if (inp && !(inp instanceof HTMLInputElement || inp instanceof HTMLTextAreaElement)) inp = inp.querySelector('input, textarea') || inp;
+          inp?.focus?.();
+          return true;
+        })()`);
+        await client.type(String(value ?? ''), context);
+        const typedCheck = await actions.evaluate(`(() => {
+          let inp = document.querySelector(${JSON.stringify(control.selector || current.selector)});
+          if (inp && !(inp instanceof HTMLInputElement || inp instanceof HTMLTextAreaElement)) inp = inp.querySelector('input, textarea') || inp;
+          if (!inp) return { ok:false };
+          const matches = String(inp.value) === ${JSON.stringify(String(value ?? ''))};
+          if (matches) {
+            inp.dispatchEvent(new Event('change', { bubbles:true }));
+            inp.blur();
+          }
+          return { ok:matches, valid:inp.checkValidity() };
+        })()`);
+        if (typedCheck?.ok) {
+          await readBack(context);
+          if (typedCheck.valid === false) throw new Error('verification_failed:browser_validation');
+          return;
+        }
+      } else if (prep && prep.reason === 'missing_or_disabled_input') {
+        await readBack(context);
+        throw new Error('missing_or_disabled_input');
+      }
+    }
+
     const result = await actions.evaluate(`(() => {
       let inp = document.querySelector(${JSON.stringify(control.selector || current.selector)});
       if (!inp) return { ok:false, reason:'missing_or_disabled_input' };

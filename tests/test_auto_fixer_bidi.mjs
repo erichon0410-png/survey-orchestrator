@@ -1,3 +1,5 @@
+import { dataPaths } from "../scripts/data_paths.mjs";
+import { redact } from "../scripts/redact.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -54,7 +56,7 @@ class Peer extends EventEmitter {
 
 function load(overrides = {}) {
   const sandbox = {
-    fs, path, fileURLToPath: () => '/offline/auto_fixer.mjs',
+    fs, path, dataPaths, redact, fileURLToPath: () => '/offline/auto_fixer.mjs',
     process: { argv: [], env: {} }, console, setTimeout, clearTimeout,
     AbortController, AbortSignal,
     execSync: () => { throw new Error('Offline fixture forbids process commands'); },
@@ -89,9 +91,8 @@ await test('auto-fixer has no raw CDP transport or legacy Chromium plugin import
   assert.doesNotMatch(source, /cdpEvaluateOverWebSocket|\/cdp\/json|Runtime\.evaluate|globalThis\.WebSocket|ws\.send/);
   assert.match(source, /import .*withBidiSession.*system1_runner\.mjs/);
   assert.match(source, /import .*checkWebDriverStatus.*cdp_readonly\.mjs/);
-  const pluginImport = source.match(/const \{([^}]+)\} = await import\(ORCH_PATH\)/);
-  assert.ok(pluginImport, 'retain only the needed orchestrator plugin exports');
-  assert.doesNotMatch(pluginImport[1], /checkCdp|relaunchChromium/);
+  assert.doesNotMatch(source, /ORCH_PATH|DSH_ORCHESTRATOR/);
+  assert.match(source, /fleet_registry\.mjs/);
 });
 
 await test('default modal evaluator uses native BiDi, context, decoded values and host options', async t => {
@@ -207,18 +208,18 @@ await test('default connectivity accepts busy WebDriver status without Chromium 
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let calls = 0;
   const api = load({ checkWebDriverStatus: async (actualPort, options) => {
-    assert.equal(actualPort, port);
+    assert.equal(actualPort, 3013);
     assert.ok(options.timeoutMs > 0, 'status probes must be bounded');
     if (++calls === 1) throw new Error('temporarily unavailable');
     return { ready: false, message: 'Session already started' };
   } });
   const fixer = api.createAutoFixer({
-    fleet: [{ port, container: 'offline-container' }], root,
+    fleet: [{ port: 3013, container: 'offline-container' }], root,
     sleep: async () => {},
     detectAndDismissStallModals: async () => ({ detected: false }),
     probes: { isContainerRunning: async () => true, isPortAlive: () => true },
   });
   const result = await fixer.tick([]);
-  assert.deepEqual(plain(result), { healthy: [], repaired: [port], failed: [], cooldown: [] });
+  assert.deepEqual(plain(result), { healthy: [], repaired: [3013], failed: [], cooldown: [] });
   assert.equal(calls, 2, 'status failure then bounded readiness retry, with a no-op relaunch hook');
 });

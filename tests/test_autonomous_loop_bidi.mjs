@@ -51,7 +51,7 @@ class Peer extends EventEmitter {
     if (command.method === 'browsingContext.getTree') result = { contexts: this.contexts };
     if (command.method === 'script.evaluate') {
       let val = this.evaluateValue(command.params.expression);
-      if (typeof command.params.expression === 'string' && command.params.expression.includes('bodyText')) {
+      if (typeof command.params.expression === 'string' && command.params.expression.includes('bodyText') && !command.params.expression.includes('visibleControls')) {
         val = this.defaultEvaluateValue(command.params.expression);
       } else if (val == null) {
         val = this.defaultEvaluateValue(command.params.expression);

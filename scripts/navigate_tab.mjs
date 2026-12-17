@@ -1,4 +1,4 @@
-const ports = [3013, 3015];
+const ports = [3013];
 
 for (const port of ports) {
   try {

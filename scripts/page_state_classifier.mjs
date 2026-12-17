@@ -1,21 +1,20 @@
+import { siteForHost } from "./sites.mjs";
+import { isDashboardPage } from "./survey_page_state.mjs";
 // Behavioral page-state classification based on DOM structure, NOT hostname.
 // Replaces URL-based isDashboardPage() with content-aware heuristics.
 
 const DISQUALIFICATION_PATTERNS = [
   /not eligible/i,
   /survey (?:is )?(?:currently )?(?:unavailable|full|closed|ended)/i,
-  /no longer (?:need|accepting|available)/i,
-  /fatal error (?:when )?executing/i,
-  /there seems to be a problem/i,
   /survey (?:has )?expired/i,
   /disqualified/i,
-  /we(?:'?re| are) sorry/i,
-  /unfortunately/i,
   /do not qualify/i,
   /did not qualify/i,
   /quota (?:is |has been )?(?:full|reached|filled)/i,
   /maximum responses/i,
   /screen(?:ed)?[- ]?out/i,
+  /didn'?t meet (?:the )?(?:survey'?s )?quality requirements/i,
+  /sorry that survey didn'?t work out/i,
 ];
 
 /**
@@ -36,8 +35,7 @@ export function classifyPageState(harvest, meta = {}) {
     if (!url) return false;
     try {
       const host = new URL(url).hostname.toLowerCase();
-      return host.endsWith("swagbucks.com") || host === "swagbucks.com" ||
-             host.endsWith("surveyjunkie.com") || host === "surveyjunkie.com";
+      return !!siteForHost(host);
     } catch {
       return false;
     }
@@ -53,12 +51,40 @@ export function classifyPageState(harvest, meta = {}) {
     (c.role === "button" && /^(?:next|continue|submit|start|begin|proceed|take survey)$/i.test((c.label || c.text || "").trim()))
   );
 
-  // If there is an active forward navigation button on an external survey host,
-  // the page is NEVER a disqualification screenout!
-  const hasScreenout = DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(bodyText));
-  if (hasScreenout && answerable.length === 0 && !nextBtn) {
-    const pattern = DISQUALIFICATION_PATTERNS.find(pattern => pattern.test(bodyText));
-    return { category: "screenout_disqualification", confidence: 0.9, reason: `matched: ${pattern.source}` };
+  const hasLaunchLinks = controls.some(c =>
+    !c.obscured &&
+    (/^(?:start|take|try)(?:\s+this)?\s+survey/i.test(c.label || "") || /\b\d+\s*min\b.*\b\d+\s*(?:sb|pts)\b/i.test(c.label || ""))
+  );
+  const isPortalDashboard = isPortalHost(meta.url) && isDashboardPage({ url: meta.url }) && hasLaunchLinks;
+
+  const stop = category => ({category, confidence: 0.95, reason: category, stop: true});
+  const text = [meta.title, bodyText].join(" ");
+  const dialogText = Array.isArray(harvest?.activeDialogs)
+    ? harvest.activeDialogs.map(d => d?.text || "").join("\n")
+    : "";
+  if (/captcha|verify (?:that )?you(?: are|'re) (?:a )?human|security challenge|not a robot/i.test(text) || harvest?.challenge) return stop("challenge");
+  if (/sign in to continue|log in to continue|session (?:has )?expired|authentication required/i.test(text) || harvest?.login) return stop("authentication_required");
+  if (!isPortalDashboard && DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(bodyText))) return stop("screenout_disqualification");
+  if (dialogText && DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(dialogText))) return stop("screenout_disqualification");
+  if (harvest?.errors?.length || /missing answers?|this field is required|please (?:answer|select (?:an |at least one )?(?:option|answer))|invalid response/i.test(bodyText)) return stop("validation_error");
+  if (/\bsurvey (?:is )?complete[.!\s]*$|thank you for completing (?:the |this |our )?survey|your responses have been recorded/i.test(bodyText)) return stop("survey_complete");
+  if (isPortalHost(meta.url) && /no (?:more |available )?surveys|check back later/i.test(bodyText) && !answerable.length) return stop("dashboard_empty");
+  // Cards can remain visible outside a qualification dialog on the portal.
+  if (harvest?.activeDialogs?.length && questionGroups.some(g => g?.isVisible !== false &&
+      (g?.control?.inDialog || g?.options?.some(o => o.inDialog)))) {
+    return { category: "active_questionnaire", confidence: 0.95, reason: "dialog questions" };
+  }
+  // A qualifier can replace its question with a handoff in the same overlay.
+  // A fresh dashboard offering another survey must still end the attempt.
+  if (meta.afterDialogQuestion && harvest?.activeDialogs?.length) {
+    const dialogText = harvest.activeDialogs.map(d => d.text).join("\n");
+    if (DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(dialogText))) return stop("screenout_disqualification");
+    if (controls.some(c => c.inDialog && !c.disabled && !c.obscured && c.role === "button")) {
+      return { category: "interstitial", confidence: 0.9, reason: "dialog following qualification" };
+    }
+  }
+  if (isPortalDashboard) {
+    return { category: "dashboard_return", confidence: 0.85, reason: "launch links present on portal dashboard" };
   }
 
   const questionPattern = /(?:^|\b)(?:q\s*\d+|question|choose|select|which|how|what|rate|agree|satisfied|gender|age|tell|why|describe|explain|enter|provide)\b/i;
@@ -79,25 +105,18 @@ export function classifyPageState(harvest, meta = {}) {
     return { category: "loading_interstitial", confidence: 0.7, reason: `readyState=${readyState}` };
   }
 
-  if (controls.length === 0 && nativeFields === 0 && !nextBtn) {
-    for (const pattern of DISQUALIFICATION_PATTERNS) {
-      if (pattern.test(bodyText)) {
-        return { category: "screenout_disqualification", confidence: 0.9, reason: `matched: ${pattern.source}` };
-      }
-    }
-  }
-
   const isPrescreenerNotice = /\/prescreener/i.test(meta.url || '') && /(?:note|notice|reward|delay|follow-up|agree|terms)/i.test(bodyText);
-  if (nextBtn && answerable.length === 0 && (!isPortalHost(meta.url) || isPrescreenerNotice)) {
+  // The absence of typed inputs says nothing about the purpose of custom controls.
+  const unresolved = controls.some(c => c.adaptive && !c.disabled && c.visible !== false && !c.hidden);
+  if (nextBtn && !unresolved && answerable.length === 0 && (!isPortalHost(meta.url) || isPrescreenerNotice)) {
     return { category: "interstitial", confidence: 0.9, reason: "forward navigation button present with no answerable controls" };
   }
 
-  const hasLaunchLinks = controls.some(c => /^(?:start|take|try)(?:\s+this)?\s+survey/i.test(c.label || "") || /\b\d+\s*min\b.*\b\d+\s*sb\b/i.test(c.label || ""));
   if (controls.length > 0 && nativeFields === 0 && hasLaunchLinks) {
     return { category: "dashboard_return", confidence: 0.85, reason: "launch links present, no form" };
   }
 
-  if (controls.length === 0 && nativeFields === 0 && bodyText.length < 50) {
+  if (controls.length === 0 && nativeFields === 0 && !bodyText.trim()) {
     return { category: "error_page", confidence: 0.6, reason: "near-empty body" };
   }
 

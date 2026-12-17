@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // scripts/hermes_fleet_reporter.mjs — 5-minute Hermes live updater for the survey fleet.
 
+import { dataPaths } from "./data_paths.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +11,7 @@ import { generateFleetDigests, PORT_TO_CHANNEL } from "./hermes_digest.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const LOGS_DIR = path.join(ROOT, "logs");
+const LOGS_DIR = dataPaths(ROOT).logs;
 
 // Parse args
 const argv = process.argv.slice(2);

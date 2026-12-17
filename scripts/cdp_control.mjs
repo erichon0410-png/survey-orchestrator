@@ -25,7 +25,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { selectPageTarget } from "./cdp_readonly.mjs";
-import { stealthClick, injectVirtualCursor } from "./stealth_mouse.mjs";
+import { stealthClick } from "./stealth_mouse.mjs";
 
 let WebSocket;
 try {
@@ -168,7 +168,6 @@ try {
         targetSpec = selector;
       }
       try { await send("Page.bringToFront"); } catch {}
-      await injectVirtualCursor(send);
       const clickRes = await stealthClick(send, targetSpec);
       result = { ok: true, url: target.url, ...clickRes };
     } else {

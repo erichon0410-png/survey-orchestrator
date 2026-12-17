@@ -1,3 +1,4 @@
+import "./lib/isolated_data.mjs";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
 import path from "node:path";

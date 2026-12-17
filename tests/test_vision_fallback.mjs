@@ -27,7 +27,7 @@ test('unavailable model degrades to the first empty harvested field, not Continu
     field({ id: 'answered', value: '04', y: 200 }),
     target,
   ] };
-  const result = await vocaelaGround({ ...endpoint, screenshot: Buffer.from('png'), instruction, harvested, viewport });
+  const result = await vocaelaGround({ approvedFixture:true, ...endpoint, screenshot: Buffer.from('png'), instruction, harvested, viewport });
   assert.ok(result, 'a model outage must not discard usable DOM controls');
   assert.equal(result.action, 'click');
   assert.deepEqual(result.coordinate, [0.25, 0.5]);
@@ -59,7 +59,7 @@ test('negative model coordinates must not lose their sign and become a valid cli
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(req.url === '/health' ? '{}' : JSON.stringify({ choices: [{ message: { content: '(-0.2, 0.5)' } }] }));
   });
-  const result = await vocaelaGround({ ...endpoint, screenshot: Buffer.from('png'), instruction });
+  const result = await vocaelaGround({ approvedFixture:true, ...endpoint, screenshot: Buffer.from('png'), instruction });
   assert.equal(result, null);
 });
 
@@ -77,7 +77,7 @@ for (const [name, content, expected] of [
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(req.url === '/health' ? '{}' : JSON.stringify({ choices: [{ message: { content } }] }));
     });
-    const result = await vocaelaGround({ ...endpoint, screenshot: Buffer.from('png'), instruction,
+    const result = await vocaelaGround({ approvedFixture:true, ...endpoint, screenshot: Buffer.from('png'), instruction,
       harvested: { controls: [field()] }, viewport });
     assert.deepEqual(result.coordinate, expected || [0.25, 0.5]);
     assert.equal(result.source, expected ? undefined : 'dom');
@@ -90,7 +90,7 @@ test('a hanging inference is aborted within its budget and returns DOM coordinat
     if (req.url === '/health') { res.writeHead(200); res.end('{}'); }
     else { inferenceRequested = true; /* deliberately never respond */ }
   });
-  const result = await vocaelaGround({ ...endpoint, screenshot: Buffer.from('png'), instruction,
+  const result = await vocaelaGround({ approvedFixture:true, ...endpoint, screenshot: Buffer.from('png'), instruction,
     harvested: { controls: [field()] }, viewport, timeoutMs: 100 });
   assert.equal(inferenceRequested, true);
   assert.equal(result.source, 'dom');
@@ -131,7 +131,7 @@ test('vocaelaGround defaults undefined instruction so JSON payload always contai
       });
     }
   });
-  const result = await vocaelaGround({
+  const result = await vocaelaGround({ approvedFixture:true,
     ...endpoint,
     screenshot: Buffer.from('png'),
     instruction: undefined,

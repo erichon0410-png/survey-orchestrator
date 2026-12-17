@@ -8,9 +8,20 @@ export function validateTypedAnswer(group, answer) {
   if (group.semanticType === 'matrix') {
     if (answer.type !== 'rowMapping' || !answer.rows || typeof answer.rows !== 'object') return 'invalid_row_mapping';
     const rows = group.rows || [];
-    if (Object.keys(answer.rows).length !== rows.length || Object.keys(answer.rows).some(id => !rows.some(r => r.rowId === id))) return 'invalid_matrix_rows';
+    // The model may key rows by rowId, by zero-based index, or by row label;
+    // normalize to rowId before validating so a valid mapping isn't rejected.
+    const toRowId = k => {
+      if (rows.some(r => r.rowId === k)) return k;
+      if (/^\d+$/.test(k) && rows[Number(k)]) return rows[Number(k)].rowId;
+      const byLabel = rows.find(r => String(r.label ?? r.title ?? '').trim() === String(k).trim());
+      return byLabel ? byLabel.rowId : null;
+    };
+    const norm = {};
+    for (const [k, v] of Object.entries(answer.rows)) { const rid = toRowId(k); if (rid) norm[rid] = v; }
+    answer.rows = norm; // applier reads rows by rowId; keep it normalized
+    if (Object.keys(norm).length !== rows.length || Object.keys(norm).some(id => !rows.some(r => r.rowId === id))) return 'invalid_matrix_rows';
     for (const row of rows) {
-      const error = validateTypedAnswer(row, answer.rows[row.rowId]);
+      const error = validateTypedAnswer(row, norm[row.rowId]);
       if (error) return error;
     }
     return null;

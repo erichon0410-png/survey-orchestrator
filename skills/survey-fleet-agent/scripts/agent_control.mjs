@@ -9,21 +9,19 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "../../..");
-const LOGS_DIR = path.join(ROOT, "logs");
+import { dataPaths } from "../../../scripts/data_paths.mjs";
+const LOGS_DIR = dataPaths(ROOT).logs;
 const CDP_CONTROL = path.join(ROOT, "scripts", "cdp_control.mjs");
 
 const PLATFORMS = {
   3013: "SurveyJunkie",
   3014: "Swagbucks",
-  3015: "SurveyJunkie",
-  3016: "SurveyJunkie",
-  3017: "Swagbucks 2",
 };
 
 const [cmd, portArg] = process.argv.slice(2);
 const port = Number(portArg);
 
-if (!cmd || !Number.isFinite(port) || port <= 0) {
+if (!cmd || !Object.hasOwn(PLATFORMS, port)) {
   console.error("usage: agent_control.mjs <status|screenshot|balance|nudge> <port>");
   process.exit(2);
 }
@@ -105,7 +103,7 @@ async function getPageInfo(port) {
 
 if (cmd === "status") {
   const { lastEvent, totalUsd, totalRaw } = readLastStatus(port);
-  const { pageTitle, pageUrl } = await getPageInfo(port);
+  const { pageTitle, pageUrl } = process.argv.includes("--offline") ? {pageTitle:"Unknown", pageUrl:"Unknown"} : await getPageInfo(port);
 
   console.log(
     JSON.stringify({

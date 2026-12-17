@@ -1194,7 +1194,8 @@ export async function runAutonomousLoop(port = 3014, options = {}) {
 }
 
 if (process.argv[1] && process.argv[1].includes("autonomous_survey_loop.mjs")) {
-  const port = parseInt(process.argv[2] || "3014", 10);
+  const port = Number(process.argv[2] ?? "3014");
+  if (![3013,3014].includes(port)) throw Error("Inactive port");
   const shutdown = new AbortController();
   process.once("SIGINT", () => shutdown.abort());
   process.once("SIGTERM", () => shutdown.abort());

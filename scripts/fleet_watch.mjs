@@ -2,6 +2,7 @@
 // scripts/fleet_watch.mjs — real-time streaming terminal watcher for survey fleet.
 // Node 18+ ESM, stdlib only (node:fs, node:net, node:path, node:readline).
 
+import { dataPaths } from "./data_paths.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +11,7 @@ import { formatTerminalLine } from "./fleet_events.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = process.env.SURVEY_ROOT || path.resolve(__dirname, "..");
-const LOGS_DIR = path.join(ROOT, "logs");
+const LOGS_DIR = dataPaths(ROOT).logs;
 const SOCK_PATH = process.env.FLEET_SOCK_PATH || path.join(LOGS_DIR, "fleet-observability.sock");
 const JOURNAL_PATH = path.join(LOGS_DIR, "fleet_events.jsonl");
 
@@ -50,7 +51,8 @@ export function formatWatcherLine(event, options = {}) {
   return formatTerminalLine(event, options);
 }
 
-function matchesFilter(event, options) {
+export function matchesFilter(event, options) {
+  if (event.port && ![3013, 3014].includes(Number(event.port))) return false;
   if (options.port && event.port !== options.port) return false;
   if (options.errorsOnly && event.event !== "error" && event.event !== "tech_issue") return false;
   return true;
@@ -192,7 +194,7 @@ if (isCLI) {
     console.log("Usage: node scripts/fleet_watch.mjs [options]");
     console.log("");
     console.log("Options:");
-    console.log("  --port <N>       Filter events to a specific port (e.g. --port 3015)");
+    console.log("  --port <N>       Filter events to a specific port (e.g. --port 3013)");
     console.log("  --errors-only    Show only errors and tech issues");
     console.log("  --replay [N]     Replay last N events from journal on start (default: 20)");
     console.log("  --no-color       Disable ANSI color codes");

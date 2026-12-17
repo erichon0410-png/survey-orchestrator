@@ -1,3 +1,4 @@
+import "./lib/isolated_data.mjs";
 // tests/test_system1_driver_integration.mjs — Integration test for System 1 Fast-Path & Survey Driver
 //
 // Verifies:
@@ -358,8 +359,8 @@ test("Agent BiDi binding is callable over HTTP, authenticated, context-scoped, a
     assert.equal((await invoke("bidi.evaluate", [42, "bound"])).status, 400, "Expressions must be strings");
     assert.equal((await invoke("bidi.navigate", ["javascript:location.href='https://example.com'", "bound"])).status, 400, "Unsupported navigation schemes must be rejected");
     assert.equal((await invoke("bidi.setCookie", [[{name:"session",value:"test",domain:"app.surveyjunkie.com"}]])).status, 400, "Cookie/session mutation must not be exposed to the survey agent");
-    const rpcError = await invoke("bidi.navigate", ["https://www.swagbucks.com/", "bound"]);
-    assert.equal(rpcError.status, 400);
+    const crossPortal = await invoke("bidi.navigate", ["https://www.swagbucks.com/", "bound"]);
+    assert.equal(crossPortal.status, 200);
     const env = driver.buildAgentBidiEnv(3013, binding, { BIDI_WS_URL: "ws://private", BIDI_WS_URL_3014: "ws://private-other", SURVEY_CDP_URL: "http://legacy", KEEP: "yes" });
     assert.equal(env.SURVEY_BIDI_RPC_URL, binding.url);
     assert.equal(env.SURVEY_BIDI_RPC_TOKEN, binding.token);
@@ -445,21 +446,20 @@ test("Fixture rejects unknown BiDi methods and malformed script targets", async 
   } finally { await fixture.bidi.close(); }
 });
 
-test("Platform lock closes wrong BiDi tabs, navigates the lone wrong tab, and propagates failures", async () => {
-  const { enforcePlatformLock } = await import("../scripts/platform_lock.mjs");
-  const fixture = await fakeBidi({ targets: [
-    { context: "wrong", parent: null, url: "https://www.swagbucks.com/surveys", children: [] },
-    { context: "right", parent: null, url: "https://app.surveyjunkie.com/", children: [] },
-  ] });
-  const lone = await fakeBidi({ targets: [{ context: "lone", parent: null, url: "https://www.swagbucks.com/surveys", children: [] }] });
-  const broken = await fakeBidi({ targets: [{ context: "broken", parent: null, url: "https://www.swagbucks.com/surveys", children: [] }], fail: r => r.method === "browsingContext.navigate" ? "no such context" : null });
-  try {
-    assert.deepEqual(await enforcePlatformLock(3013, { bidi: fixture.bidi, log: () => {} }), { recovered: true, hosts: ["www.swagbucks.com"] });
-    assert.deepEqual(fixture.requests.find(r => r.method === "browsingContext.close").params, { context: "wrong" });
-    assert.equal((await enforcePlatformLock(3013, { bidi: lone.bidi, log: () => {} })).recovered, true);
-    assert.deepEqual(lone.requests.find(r => r.method === "browsingContext.navigate").params, { context: "lone", url: "https://app.surveyjunkie.com/" });
-    await assert.rejects(enforcePlatformLock(3013, { bidi: broken.bidi, log: () => {} }), /no such context/);
-  } finally { await Promise.all([fixture.bidi.close(), lone.bidi.close(), broken.bidi.close()]); }
+test("dashboard launcher inspects the other portal without closing or redirecting tabs", async () => {
+  const { autoLaunchDashboardSurvey } = await import("../scripts/dashboard_launcher.mjs");
+  for (const port of [3013, 3014]) {
+    const fixture = await fakeBidi({ targets: [
+      { context: "sj", parent: null, url: "https://app.surveyjunkie.com/", children: [] },
+      { context: "sb", parent: null, url: "https://www.swagbucks.com/surveys", children: [] },
+    ], evaluate: () => [] });
+    try {
+      const result = await autoLaunchDashboardSurvey(port, { bidi: fixture.bidi });
+      assert.equal(result.reason, "no_dashboard_action_found");
+      assert.equal(fixture.requests.find(r => r.method === "script.evaluate").params.target.context, "sb");
+      assert.ok(!fixture.requests.some(r => ["browsingContext.close", "browsingContext.navigate"].includes(r.method)));
+    } finally { await fixture.bidi.close(); }
+  }
 });
 
 test("Read-only capture decodes BiDi values without navigation, input, or session creation", async () => {

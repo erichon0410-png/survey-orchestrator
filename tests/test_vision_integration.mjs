@@ -16,7 +16,7 @@ describe("vision integration (skips if server down)", () => {
     // Create a minimal 1x1 PNG (smallest valid image)
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhDQH0AAACJ3wGx8tJp6QAAAABJRU5ErkJggg==", "base64");
 
-    const result = await vocaelaGround({
+    const result = await vocaelaGround({ approvedFixture:true,
       screenshot: png,
       instruction: "click the Continue button",
       timeoutMs: 10000,

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// fleet_supervisor.mjs — keep the 5-agent survey fleet alive (Node ESM, stdlib only).
+// fleet_supervisor.mjs — keep the active survey fleet alive (Node ESM, stdlib only).
 //
 // Polls every 30 s. For each FLEET port (ascending):
 //   a. target-reached marker present (reports/inbox/ or anywhere under
-//      reports/processed/) -> never restart that port again this process's life
+//      reports/processed/) -> pause until the next local accounting day
 //   b. no live `codex exec` process for the port -> redeploy via deployAgent()
 //   c. alive -> do nothing
 // Restart cap: max 4 restarts per port in any rolling 60-minute window; on the
@@ -21,18 +21,22 @@
 //
 // Logs: logs/supervisor.log (append-only JSON lines).
 
+import { dataPaths } from "./data_paths.mjs";
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
+
 import { fileURLToPath } from "node:url";
 import { execSync, execFileSync } from "node:child_process";
-import { syncEarnings } from "./earnings_sync.mjs";
-import { createAutoFixer, getStallModalScript } from "./auto_fixer.mjs";
-import { checkWebDriverStatus, bootstrapBidiSession, deleteBidiSession, withBidiClient, bidiPageTargets, selectPageTarget } from "./cdp_readonly.mjs";
-import { driverKillPattern } from "./driver_kill.mjs";
+import { accountingTime } from "./balance_accounting.mjs";
+import { syncEarnings, hasVerifiedTarget, latestObservation } from "./earnings_sync.mjs";
+import { createAutoFixer } from "./auto_fixer.mjs";
+import { checkWebDriverStatus, withBidiClient } from "./cdp_readonly.mjs";
+import { redact } from "./redact.mjs";
+import { terminateDriver } from "./stop_fleet.mjs";
 import { createEventHub } from "./observability_hub.mjs";
 import { cleanupScreenshots } from "./cleanup_screenshots.mjs";
 import { loadEnvFiles } from "./survey_driver.mjs";
+import { scanHumanInputRequests } from "./respondent_profile.mjs";
 
 loadEnvFiles();
 
@@ -41,19 +45,8 @@ loadEnvFiles();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = process.env.SURVEY_ROOT || path.resolve(__dirname, "..");
 
-// The orchestrator plugin lives under the user's home (~/.dsh/...). Resolve it from
-// $HOME so this works on any machine; override with DSH_ORCHESTRATOR if relocated.
-const ORCH_PATH = process.env.DSH_ORCHESTRATOR || path.join(os.homedir(), ".dsh", "plugins", "dsh-survey-orchestrator", "lib", "orchestrator.js");
-const { FLEET: rawFleet, deployAgent: pluginDeployAgent, isContainerRunning } = await import(ORCH_PATH);
-export function selectSupervisorPorts(args = process.argv.slice(2), env = process.env) {
-  const single = args.indexOf("--single");
-  if (single >= 0) {
-    const port = Number(args[single + 1]);
-    if (![3013, 3014].includes(port)) throw new Error(`Port ${port} is inactive or unsupported`);
-    return [port];
-  }
-  return args.includes("--parallel") || env.FLEET_PARALLEL === "1" ? [3013, 3014] : [3013];
-}
+import { FLEET as rawFleet, deployAgent as launchDriver, isContainerRunning, selectSupervisorPorts } from "./fleet_registry.mjs";
+export { selectSupervisorPorts };
 const ACTIVE_PORTS = new Set(selectSupervisorPorts());
 export const FLEET = rawFleet.filter((f) => ACTIVE_PORTS.has(f.port));
 
@@ -75,7 +68,7 @@ export async function checkBidiReadiness(port, options = {}) {
 function camoufoxService(container) {
   const item = rawFleet.find(f => f.container === container);
   if (!item || ![3013, 3014].includes(item.port)) throw new Error(`Inactive or unsupported container: ${container}`);
-  return `browser-${String(item.port - 3010).padStart(2, "0")}`;
+  return item.service;
 }
 export async function restartCamoufoxContainer(container, options = {}) {
   try {
@@ -86,41 +79,16 @@ export async function restartCamoufoxContainer(container, options = {}) {
 }
 async function ensureFleetRunning() {
   // Camoufox/geckodriver are owned exclusively by the selected compose services.
-  // Do not call the plugin helper that iterates the old fleet and launches Chromium.
   for (const item of FLEET) {
     if (await isContainerRunning(item.container) && (await checkBidiReadiness(item.port)).ok) continue;
     execFileSync("docker", ["compose", "up", "-d", camoufoxService(item.container)],
       { cwd: ROOT, timeout: 60_000, stdio: "ignore" });
   }
 }
-async function deployAgent(item, root = ROOT) {
-  if (!ACTIVE_PORTS.has(item.port)) return { ok: false, error: `Inactive port ${item.port}` };
-  let session;
-  const key = `BIDI_WS_URL_${item.port}`;
-  const previous = process.env[key];
-  try {
-    session = await bootstrapBidiSession(item.port);
-    process.env[key] = session.webSocketUrl;
-    const result = await pluginDeployAgent(item, root);
-    if (!result.ok && session.created) await deleteBidiSession(item.port, session);
-    return result;
-  } catch (error) {
-    if (session?.created) { try { await deleteBidiSession(item.port, session); } catch {} }
-    return { ok: false, error: String(error?.message || error) };
-  } finally {
-    if (previous === undefined) delete process.env[key]; else process.env[key] = previous;
-  }
-}
-async function dismissStallModalBidi(port) {
-  return withBidiClient(port, {}, async bidi => {
-    const target = selectPageTarget(await bidiPageTargets(bidi));
-    if (!target) return { detected: false };
-    return bidi.evaluate(getStallModalScript(), target.context || target.id);
-  });
-}
-const LOGS_DIR = path.join(ROOT, "logs");
-const INBOX = path.join(ROOT, "reports", "inbox");
-const PROCESSED = path.join(ROOT, "reports", "processed");
+import { wakeDelay, validQuota } from "./lifecycle.mjs";
+const LOGS_DIR = dataPaths(ROOT).logs;
+const INBOX = path.join(dataPaths(ROOT).reports, "inbox");
+const PROCESSED = path.join(dataPaths(ROOT).reports, "processed");
 const SUPERVISOR_LOG = path.join(LOGS_DIR, "supervisor.log");
 const SOCK_PATH = process.env.FLEET_SOCK_PATH || path.join(LOGS_DIR, "fleet-observability.sock");
 const JOURNAL_PATH = path.join(LOGS_DIR, "fleet_events.jsonl");
@@ -155,14 +123,29 @@ export function publishSupervisorEvent(event, message, detail = null) {
 // Bounded runtime self-heal (scripts/auto_fixer.mjs): container-down / BiDi-offline /
 // driver-dead detection with idempotent remediation, attempt caps, backoff cooldowns,
 // and fail-closed markers. Writes only reports/ and logs/ — never core source files.
+const deployAgent = item => launchDriver(item, ROOT, { args: process.argv.slice(2) });
+// A pending human-input marker blocks auto-repair for its port (fail-safe), but a
+// forgotten marker must not suspend self-heal forever: ignore markers older than
+// Marker retention is independent of the native response timeout.
+const HUMAN_INPUT_MARKER_TTL_MS = 1_800_000;
+function hasPendingHumanInput(port) {
+  try {
+    return scanHumanInputRequests(INBOX).some(m => {
+      if (m.port !== port) return false;
+      try { return Date.now() - fs.statSync(m.file).mtimeMs < HUMAN_INPUT_MARKER_TTL_MS; }
+      catch { return true; }
+    });
+  } catch { return false; }
+}
 const autoFixer = createAutoFixer({
   fleet: FLEET,
+  blocked: port=>pausedPorts.has(port) || idleCooldowns.has(port) || targetPorts.has(port) || idleTodayPorts.has(port) || hasPendingHumanInput(port),
   root: ROOT,
   inboxDir: INBOX,
   logFile: path.join(LOGS_DIR, "autofix.log"),
   // Adapter keys retain the auto-fixer contract without invoking CDP/Chromium.
   probes: { isContainerRunning, checkCdp: checkBidiReadiness, relaunchChromium: restartCamoufoxContainer,
-    deployAgent, isPortAlive, hasTargetMarker, detectAndDismissStallModals: dismissStallModalBidi },
+    deployAgent, isPortAlive, hasTargetMarker },
 });
 
 const POLL_MS = 30_000;
@@ -186,7 +169,7 @@ export const supervisorStartTime = Date.now();
 let lastEarningsSyncDate = null; // YYYY-MM-DD string of last sync date
 export const restarts = new Map(); // port -> [timestamp ms, ...]
 export const pausedPorts = new Map(); // port -> { pausedAt: number, resumeAt: number, status: "repair_pending" }
-export const targetPorts = new Set(); // target-reached marker found: never restart again
+export const targetPorts = new Set(); // verified for the current accounting day
 export const idleTodayPorts = new Set(); // idle-today marker found: no surveys for today
 export const idleCooldowns = new Map(); // port -> { pausedAt: number, resumeAt: number, cooldownMs: number }
 export let standbyActive = false;
@@ -214,7 +197,7 @@ function stamp(d = new Date()) {
 }
 
 function appendJsonl(file, obj) {
-  fs.appendFileSync(file, JSON.stringify(obj) + "\n", "utf-8");
+  fs.appendFileSync(file, redact(JSON.stringify(obj)) + "\n", "utf-8");
 }
 
 function appendSupervisorLog(obj) {
@@ -230,10 +213,12 @@ function appendSupervisorLog(obj) {
 // `autonomous_survey_loop.mjs <port>`.
 export function isPortAlive(port, psLines) {
   const needle = `bound port ${port}`;
+  const driverPortRe = new RegExp(`\\bsurvey_driver\\.mjs\\b.*--port(?:=|\\s+)${port}(?:\\s|$)`);
   return psLines.some(
     (line) =>
       (line.includes("codex exec") && line.includes(needle)) ||
-      (line.includes("autonomous_survey_loop.mjs") && line.includes(String(port)))
+      (line.includes("autonomous_survey_loop.mjs") && line.includes(String(port))) ||
+      (driverPortRe.test(line) && /--harness(?:=|\s+)native(?:\s|$)/.test(line))
   );
 }
 
@@ -263,17 +248,25 @@ function findMarker(dir, re) {
   return false;
 }
 
-function hasTargetMarker(port) {
-  const re = new RegExp(`^${port}_target_reached_.*\\.json$`);
-  return findMarker(INBOX, re) || findMarker(PROCESSED, re);
+export function hasTargetMarker(port, options) { return hasVerifiedTarget(port, options); }
+let targetDate = accountingTime().date;
+export function rollAccountingDay(now = Date.now()) {
+  const date = accountingTime(now).date;
+  if (date !== targetDate) {
+    targetPorts.clear();
+    idleTodayPorts.clear();
+    targetDate = date;
+  }
+  for (const port of targetPorts) {
+    if (!hasTargetMarker(port, {now})) targetPorts.delete(port);
+  }
 }
 
 // --- idle-today marker (fact 4): `${port}_idle_today_*.json` in reports/inbox/
 // Indicates the agent exhausted its nudge budget because no surveys are available
 // for this platform today. Supervisor should not restart for the rest of the day.
 function hasIdleTodayMarker(port) {
-  const d = new Date();
-  const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  const ymd = accountingTime().date.replaceAll("-", "");
   const re = new RegExp(`^${port}_idle_today_${ymd}.*\\.json$`);
   return findMarker(INBOX, re) || findMarker(PROCESSED, re);
 }
@@ -348,8 +341,7 @@ function capPort(port) {
 }
 
 // --- auth timeout: terminate agents stuck on sign-in for too long ---
-function checkAuthTimeouts(psLines) {
-  const now = Date.now();
+export function checkAuthTimeouts(psLines,{now=Date.now(),kill=terminateDriver}={}) {
   
   for (const item of FLEET) {
     const port = item.port;
@@ -430,7 +422,7 @@ function checkAuthTimeouts(psLines) {
             const timeSinceStart = now - agentStartedMs;
             
             // If agent has been running longer than auth timeout and still having auth issues
-            if (timeSinceStart > AUTH_TIMEOUT_MS && timeSinceLastAuthIssue < 5 * 60 * 1000) {
+            if (timeSinceStart >= AUTH_TIMEOUT_MS && timeSinceLastAuthIssue >= 0 && timeSinceLastAuthIssue < 5 * 60 * 1000) {
               const stuckMinutes = Math.round(timeSinceStart / 60000);
               appendSupervisorLog({
                 ts: iso(),
@@ -443,7 +435,8 @@ function checkAuthTimeouts(psLines) {
               
               // Kill the agent process
               try {
-                execSync(`pkill -f "${driverKillPattern(port)}" || true`);
+                kill(port);
+                idleCooldowns.set(port,{resumeAt:now+IDLE_COOLDOWN_MS});
               } catch (e) {
                 appendSupervisorLog({ ts: iso(), port, action: "auth_kill_failed", error: String(e) });
               }
@@ -458,72 +451,30 @@ function checkAuthTimeouts(psLines) {
 }
 
 // Check if any driver tripped the fleet-wide Codex API quota / usage limit circuit breaker
-export function checkFleetUsageLimit(inboxDir = INBOX) {
+export function checkFleetUsageLimit(inboxDir = INBOX, provider=process.env.SURVEY_MODEL_PROVIDER, now=Date.now()) {
   const markerPath = path.join(inboxDir, FLEET_USAGE_LIMIT_FILE);
   try {
     if (fs.existsSync(markerPath)) {
-      let detail = "";
-      try {
-        const data = JSON.parse(fs.readFileSync(markerPath, "utf-8"));
-        detail = data.detail || data.reason || "";
-      } catch {}
-      return { exhausted: true, path: markerPath, detail };
+      const data=JSON.parse(fs.readFileSync(markerPath,"utf8"));
+      if(validQuota(data,provider,now)) return {exhausted:true,path:markerPath,detail:data.reason};
     }
   } catch {}
   return { exhausted: false, path: markerPath, detail: "" };
 }
 
-// Helper: get timestamp of last verified earning event (survey_done, target_reached, payout > 0)
-export function getLastEarningsTime(port, { logsDir = LOGS_DIR, inboxDir = INBOX, processedDir = PROCESSED } = {}) {
-  const statusLog = path.join(logsDir, `agent_${port}_status.jsonl`);
-  let lastEarningsMs = 0;
+// A completion marker or progress note alone cannot prove credit.
+export function getLastEarningsTime(port,{logsDir=LOGS_DIR,now=Date.now(),started=0}={}) {
+  let latest=0;
   try {
-    if (fs.existsSync(statusLog)) {
-      const content = fs.readFileSync(statusLog, "utf8");
-      const lines = content.split("\n");
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const trimmed = lines[i].trim();
-        if (!trimmed) continue;
-        try {
-          const entry = JSON.parse(trimmed);
-          const isEarning =
-            entry.event === "survey_done" ||
-            entry.event === "target_reached" ||
-            entry.event === "balance_increase" ||
-            (typeof entry.payout_usd === "number" && entry.payout_usd > 0) ||
-            (typeof entry.earned === "number" && entry.earned > 0) ||
-            (typeof entry.payout === "number" && entry.payout > 0);
-          if (isEarning && entry.ts) {
-            const ms = new Date(entry.ts).getTime();
-            if (!Number.isNaN(ms) && ms > 0) {
-              lastEarningsMs = ms;
-              break;
-            }
-          }
-        } catch {}
-      }
+    for(const line of fs.readFileSync(path.join(logsDir,"agent_"+port+"_status.jsonl"),"utf8").split("\n")) {
+      try {
+        const entry=JSON.parse(line),at=Date.parse(entry.ts);
+        if(entry.port===port && entry.verified===true && entry.payout_usd>0 && at>=started && at<=now)
+          latest=Math.max(latest,at);
+      } catch {}
     }
   } catch {}
-
-  // Also check for recent target_reached markers in inbox/processed
-  try {
-    const markerRe = new RegExp(`^${port}_target_reached_.*\\.json$`);
-    for (const dir of [inboxDir, processedDir]) {
-      if (!dir || !fs.existsSync(dir)) continue;
-      for (const file of fs.readdirSync(dir)) {
-        if (markerRe.test(file)) {
-          try {
-            const stat = fs.statSync(path.join(dir, file));
-            if (stat.mtimeMs > lastEarningsMs) {
-              lastEarningsMs = stat.mtimeMs;
-            }
-          } catch {}
-        }
-      }
-    }
-  } catch {}
-
-  return lastEarningsMs;
+  return latest;
 }
 
 // Helper: get agent start time from memory or status log
@@ -582,7 +533,7 @@ export function getLastStatusActivityMs(port, { logsDir = LOGS_DIR } = {}) {
       if (!t) continue;
       try {
         const e = JSON.parse(t);
-        if (e.event === "progress") {
+        if (e.port===port && e.verified===true && e.event === "progress") {
           const ms = new Date(e.ts).getTime();
           return Number.isNaN(ms) ? 0 : ms;
         }
@@ -599,7 +550,7 @@ export function checkIdleTimeouts(psLines, options = {}) {
   const inboxDir = options.inboxDir || INBOX;
   const processedDir = options.processedDir || PROCESSED;
   const idleTimeoutMs = options.idleTimeoutMs || IDLE_TIMEOUT_MS;
-  const killDriver = options.killDriver || (port => execSync(`pkill -f "${driverKillPattern(port)}" || true`));
+  const killDriver = options.killDriver || (port => terminateDriver(port));
   const useCooldown = options.useCooldown !== undefined ? options.useCooldown : !options.inboxDir;
   const cooldownMs = options.cooldownMs || IDLE_COOLDOWN_MS;
   const terminated = [];
@@ -619,10 +570,7 @@ export function checkIdleTimeouts(psLines, options = {}) {
     }
     if (!isPortAlive(port, psLines)) continue;
 
-    // Never kill an agent that is visibly working a survey right now (fast-path / driver progress
-    // within the last 10 minutes), even if it has not banked an earning yet.
-    if (now - getLastStatusActivityMs(port, { logsDir }) < 10 * 60 * 1000) continue;
-
+    agentStartTimes.delete(port);
     let startedMs = getAgentStartTime(port, { logsDir });
     if (startedMs === 0) {
       startedMs = now;
@@ -634,7 +582,9 @@ export function checkIdleTimeouts(psLines, options = {}) {
       continue;
     }
 
-    let lastEarningsMs = getLastEarningsTime(port, { logsDir, inboxDir, processedDir });
+    const progress=getLastStatusActivityMs(port,{logsDir});
+    if(progress>=startedMs && progress<=now && now-progress<600000) continue;
+    const lastEarningsMs=getLastEarningsTime(port,{logsDir,now,started:startedMs});
     // Baseline is the later of last earnings and agent start time
     const baselineMs = Math.max(lastEarningsMs, startedMs);
     const idleMs = now - baselineMs;
@@ -709,11 +659,31 @@ export function checkIdleTimeouts(psLines, options = {}) {
 }
 
 // --- one tick: check every FLEET port in ascending order ---
+// --- human-input inbox watcher: surface paused-run markers as supervisor events.
+// Read-only: never performs page actions, never restarts anything.
+let seenHumanInputFiles = new Map();
+export function scanHumanInputMarkers() {
+  let markers;
+  try { markers = scanHumanInputRequests(INBOX); } catch { return []; }
+  const fresh = [];
+  const previous = seenHumanInputFiles;
+  seenHumanInputFiles = new Map(markers.map(m => [m.name, m.request_id]));
+  for (const m of markers) {
+    if (previous.has(m.name) && previous.get(m.name) === m.request_id) continue;
+    fresh.push(m);
+    publishSupervisorEvent("human_input_required",
+      `port ${m.port ?? "?"} paused awaiting human input (${m.reason || "unknown"}); marker ${m.name}`,
+      { port: m.port, run_id: m.run_id, reason: m.reason, file: m.file });
+  }
+  return fresh;
+}
+
 export async function tick(options = {}) {
   const alivePorts = [];
   const restartedPorts = [];
   publishSupervisorEvent("tick_started", "supervisor tick started; checking fleet");
   try {
+    scanHumanInputMarkers();
     // 0a. Check API quota / usage limit circuit breaker
     const limitCheck = checkFleetUsageLimit();
     if (limitCheck.exhausted) {
@@ -724,7 +694,7 @@ export async function tick(options = {}) {
       });
       publishSupervisorEvent("fleet_usage_limit", "Fleet stopped: Codex API usage limit or quota reached", { detail: limitCheck.detail });
       for (const item of FLEET) {
-        try { execSync(`pkill -f "${driverKillPattern(item.port)}" || true`); } catch {}
+        try { terminateDriver(item.port); } catch {}
       }
       try { syncEarnings({ dailyHeartbeat: true }); } catch {}
       await shutdown();
@@ -740,7 +710,7 @@ export async function tick(options = {}) {
       });
       publishSupervisorEvent("fleet_max_runtime", `Fleet reached max runtime (${Math.round(FLEET_MAX_RUNTIME_MS / 3600000)}h); shutting down`);
       for (const item of FLEET) {
-        try { execSync(`pkill -f "${driverKillPattern(item.port)}" || true`); } catch {}
+        try { terminateDriver(item.port); } catch {}
       }
       try { syncEarnings({ dailyHeartbeat: true }); } catch {}
       await shutdown();
@@ -749,10 +719,11 @@ export async function tick(options = {}) {
 
     // --- Daily earnings sync & graph refresh at 7:00 AM ---
     const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    
+    rollAccountingDay(now);
+    const {date:todayStr, hour} = accountingTime(now);
+
     // Trigger sync once per day at or after 7:00 AM local time
-    if (lastEarningsSyncDate !== todayStr && now.getHours() >= DAILY_SYNC_HOUR) {
+    if (lastEarningsSyncDate !== todayStr && hour >= DAILY_SYNC_HOUR) {
       lastEarningsSyncDate = todayStr;
       try {
         const syncRes = syncEarnings({ dailyHeartbeat: true });
@@ -790,7 +761,7 @@ export async function tick(options = {}) {
     let fixBlocked = new Set();
     try {
       const autofix = await autoFixer.tick(psLines);
-      fixBlocked = new Set([...autofix.failed, ...autofix.cooldown]);
+      fixBlocked = new Set([...autofix.failed, ...autofix.cooldown, ...autofix.repaired]);
       appendSupervisorLog({
         ts: iso(),
         event: "autofix_tick",
@@ -825,14 +796,14 @@ export async function tick(options = {}) {
     for (const item of [...FLEET].sort((a, b) => a.port - b.port)) {
       const port = item.port;
 
-      // (a) target-reached marker? skip forever (log once).
+      // (a) target-reached marker? skip for this accounting day.
       if (!targetPorts.has(port) && hasTargetMarker(port)) {
         targetPorts.add(port);
         appendSupervisorLog({
           ts: iso(),
           port,
           action: "skipped_target_reached",
-          note: "target-reached marker present; never restarting this port",
+          note: "verified daily target reached",
         });
         try {
           syncEarnings();
@@ -853,6 +824,7 @@ export async function tick(options = {}) {
         });
       }
       if (idleTodayPorts.has(port)) continue;
+      if (hasPendingHumanInput(port)) continue;
 
       // (b0) fail-closed auto-fix state (attempt cap exhausted / backoff): do not burn
       // restart budget on a port the auto-fixer is already pacing.
@@ -894,9 +866,6 @@ export async function tick(options = {}) {
         } catch (e) {
           appendSupervisorLog({ ts: resumeTs, port, action: "resume_status_write_failed", error: String(e) });
         }
-        // Reset restarts history on resume to give a clean trial deployment
-        // instead of leaving it 1 failure away from an immediate re-cap:
-        restarts.set(port, []);
       }
 
       if (idleCooldowns.has(port)) {
@@ -1000,7 +969,7 @@ export async function tick(options = {}) {
         appendSupervisorLog({ ts: iso(), event: "standby_sync_earnings_failed", error: String(e) });
       }
       console.log(`[${iso()}] All fleet ports terminal/idle. Entering standby state (sleeping 15m)...`);
-      const delay = options?.standbyDelayMs !== undefined ? options.standbyDelayMs : STANDBY_DELAY_MS;
+      const delay = wakeDelay(Date.now(),options.standbyDelayMs ?? STANDBY_DELAY_MS,idleCooldowns,pausedPorts);
       if (delay > 0) {
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
@@ -1021,7 +990,6 @@ export async function tick(options = {}) {
 }
 
 // --- startup ---
-fs.mkdirSync(LOGS_DIR, { recursive: true });
 let stopping = false;
 export async function shutdown() {
   if (stopping) return;
@@ -1050,7 +1018,10 @@ export async function guardedTick() {
 
 const isCLI = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
-if (isCLI) {
+import { nativeCLI, selectedHarness } from "./native_harness.mjs";
+if (isCLI && selectedHarness()==="native") {
+  await nativeCLI(true);
+} else if (isCLI) {
   fs.mkdirSync(LOGS_DIR, { recursive: true });
   fs.mkdirSync(INBOX, { recursive: true });
   appendSupervisorLog({ ts: iso(), event: "supervisor_started", pid: process.pid });

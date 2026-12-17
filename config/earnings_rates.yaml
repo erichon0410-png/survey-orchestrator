@@ -28,9 +28,9 @@ accounts:
     unit: points
     notes: "SurveyJunkie shows points. 100 points = $1.00."
 
-  eureka:erichong0410@gmail.com:
+  eureka:account@example.invalid:
     platform: eureka
-    email: erichong0410@gmail.com
+    email: account@example.invalid
     ports: [3015]
     conversion: platform_displayed_usd  # Eureka displays a USD balance directly; read it as-is (no fixed point rate)
     notes: "Container 05 / port 3015. Migrated from PrimeOpinion to Eureka on 2026-09-10 per operator. Read the displayed USD balance."
@@ -39,6 +39,6 @@ accounts:
 port_map:
   3013: surveyjunkie:user04@example.com
   3014: swagbucks:user02@example.com
-  3015: eureka:erichong0410@gmail.com
+  3015: eureka:account@example.invalid
   3016: surveyjunkie:user04@example.com
   3017: swagbucks:user02@example.com

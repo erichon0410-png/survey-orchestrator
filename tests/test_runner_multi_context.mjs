@@ -15,7 +15,7 @@ describe('runner multi-context wiring', () => {
     const browser = await chromium.launch({ headless: true });
     try {
       const context = await browser.newContext();
-      const choice = '<fieldset id="same-question"><legend>Choose a constellation</legend><label><input id="same-option" type="checkbox" name="same">Orion</label></fieldset>';
+      const choice = '<fieldset id="same-question"><legend>Please choose "Orion"</legend><label><input id="same-option" type="checkbox" name="same">Orion</label></fieldset>';
       await context.route('https://**/*', route => {
         const host = new URL(route.request().url()).hostname;
         const body = host === 'host.test' ? '<iframe src="https://one.test/q" style="width:700px;height:150px"></iframe><iframe src="https://two.test/q" style="width:700px;height:380px"></iframe>'

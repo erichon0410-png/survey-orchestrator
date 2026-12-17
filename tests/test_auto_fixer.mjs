@@ -47,7 +47,8 @@ function makeProbes({ containerRunning = true, cdpOk = true, driverAlive = true,
 
 function makeFixer(root, probes, opts = {}) {
   return createAutoFixer({
-    fleet: [{ port: 3099, container: "TestContainer-99" }],
+    fleet: [{ port: 3013, container: "TestContainer-99" }],
+    detectAndDismissStallModals: async () => ({ detected: false }),
     root,
     inboxDir: path.join(root, "reports", "inbox"),
     logFile: path.join(root, "logs", "autofix.log"),
@@ -65,16 +66,16 @@ function makeFixer(root, probes, opts = {}) {
 {
   const root = tmpRoot();
   let p = makeProbes({ containerRunning: true, cdpOk: true, driverAlive: true });
-  assert.equal(await makeFixer(root, p.probes).assessPort({ port: 3099, container: "TestContainer-99" }), "healthy", "all green -> healthy");
+  assert.equal(await makeFixer(root, p.probes).assessPort({ port: 3013, container: "TestContainer-99" }), "healthy", "all green -> healthy");
 
   p = makeProbes({ containerRunning: false, cdpOk: false, driverAlive: false });
-  assert.equal(await makeFixer(root, p.probes).assessPort({ port: 3099, container: "TestContainer-99" }), "container_down", "stopped container -> container_down");
+  assert.equal(await makeFixer(root, p.probes).assessPort({ port: 3013, container: "TestContainer-99" }), "container_down", "stopped container -> container_down");
 
   p = makeProbes({ containerRunning: true, cdpOk: false, driverAlive: false });
-  assert.equal(await makeFixer(root, p.probes).assessPort({ port: 3099, container: "TestContainer-99" }), "cdp_offline", "CDP down -> cdp_offline");
+  assert.equal(await makeFixer(root, p.probes).assessPort({ port: 3013, container: "TestContainer-99" }), "cdp_offline", "CDP down -> cdp_offline");
 
   p = makeProbes({ containerRunning: true, cdpOk: true, driverAlive: false });
-  assert.equal(await makeFixer(root, p.probes).assessPort({ port: 3099, container: "TestContainer-99" }), "driver_dead", "no live driver -> driver_dead");
+  assert.equal(await makeFixer(root, p.probes).assessPort({ port: 3013, container: "TestContainer-99" }), "driver_dead", "no live driver -> driver_dead");
   console.log("PASS T1 detection matrix");
 }
 
@@ -91,7 +92,7 @@ function makeFixer(root, probes, opts = {}) {
     isPortAlive: () => true, // driver alive -> no redeploy needed
   };
   const fixer = makeFixer(root, probes);
-  const res = await fixer.fixPort({ port: 3099, container: "TestContainer-99" });
+  const res = await fixer.fixPort({ port: 3013, container: "TestContainer-99" });
   assert.equal(res.ok, true, "container_down repair must succeed once CDP comes up");
   assert.equal(res.state, "repaired");
   assert.ok(!res.steps.includes("deploy_agent"), "driver alive -> deploy_agent step not expected");
@@ -111,7 +112,7 @@ function makeFixer(root, probes, opts = {}) {
     isPortAlive: () => false, // driver dead -> must redeploy
   };
   const fixer = makeFixer(root, probes);
-  const res = await fixer.fixPort({ port: 3099, container: "TestContainer-99" });
+  const res = await fixer.fixPort({ port: 3013, container: "TestContainer-99" });
   assert.equal(res.ok, true, "cdp_offline repair must succeed");
   assert.ok(res.steps.includes("relaunch_chromium"), "must relaunch chromium for cdp_offline");
   assert.ok(res.steps.includes("deploy_agent"), "dead driver must be redeployed after CDP is up");
@@ -122,7 +123,7 @@ function makeFixer(root, probes, opts = {}) {
 {
   const root = tmpRoot();
   const inbox = path.join(root, "reports", "inbox");
-  const markerPath = path.join(inbox, "3099_autofix_failed.json");
+  const markerPath = path.join(inbox, "3013_autofix_failed.json");
 
   let t = 1_000_000;
   let startCalls = 0;
@@ -135,7 +136,7 @@ function makeFixer(root, probes, opts = {}) {
     isPortAlive: () => false,
   };
   const fixer = makeFixer(root, probes, { now: () => t, maxAttempts: 3, cooldownMs: 60_000 });
-  const item = { port: 3099, container: "TestContainer-99" };
+  const item = { port: 3013, container: "TestContainer-99" };
 
   for (let i = 1; i <= 3; i++) {
     t += 1000; // stay inside the cooldown window between attempts
@@ -144,7 +145,7 @@ function makeFixer(root, probes, opts = {}) {
   assert.equal(startCalls, 3, "exactly maxAttempts remediation attempts in-window");
   assert.ok(fs.existsSync(markerPath), "fail-closed marker <port>_autofix_failed.json must exist after cap");
   const marker = JSON.parse(fs.readFileSync(markerPath, "utf-8"));
-  assert.equal(marker.port, 3099);
+  assert.equal(marker.port, 3013);
   assert.equal(marker.attempts, 3);
   assert.ok(marker.resume_at, "marker must carry resume_at");
 
@@ -152,7 +153,7 @@ function makeFixer(root, probes, opts = {}) {
   const tick4 = await fixer.tick([""]);
   t += 1000;
   assert.equal(startCalls, 3, "no new attempts while in fail-closed cooldown");
-  assert.ok(tick4.cooldown.includes(3099), "tick must report the port as in cooldown");
+  assert.ok(tick4.cooldown.includes(3013), "tick must report the port as in cooldown");
 
   // Cooldown elapsed: a fresh trial begins and the stale marker is reconciled away.
   t += 61_000;
@@ -215,7 +216,8 @@ function makeFixer(root, probes, opts = {}) {
     isPortAlive: () => false,
   };
   const fixer = createAutoFixer({
-    fleet: [{ port: 3099, container: "TestContainer-99" }],
+    fleet: [{ port: 3013, container: "TestContainer-99" }],
+    detectAndDismissStallModals: async () => ({ detected: false }),
     root,
     inboxDir: path.join(root, "reports", "inbox"),
     logFile: path.join(root, "logs", "autofix.log"),
@@ -248,11 +250,11 @@ function makeFixer(root, probes, opts = {}) {
   const p = makeProbes({ containerRunning: true, cdpOk: true, driverAlive: true });
   const fixer = makeFixer(root, p.probes);
   const res = await fixer.tick([""]);
-  assert.ok(res.healthy.includes(3099), "healthy port reported in healthy[]");
+  assert.ok(res.healthy.includes(3013), "healthy port reported in healthy[]");
   assert.equal(p.calls.startContainer, 0);
   assert.equal(p.calls.relaunchChromium, 0);
   assert.equal(p.calls.deployAgent, 0, "healthy port must trigger zero remediation actions");
-  assert.ok(!fs.existsSync(path.join(root, "reports", "inbox", "3099_autofix_failed.json")));
+  assert.ok(!fs.existsSync(path.join(root, "reports", "inbox", "3013_autofix_failed.json")));
   console.log("PASS T6 healthy no-op");
 }
 
@@ -278,7 +280,7 @@ function makeFixer(root, probes, opts = {}) {
   await fixer.tick([""]);
   const res2 = await fixer.tick([""]); // second tick 30s later — same steady state
   assert.equal(p.calls.deployAgent, 0, "target-reached port with no driver process must NOT be redeployed");
-  assert.ok(res2.healthy.includes(3099), "target-reached steady state is reported healthy, not repaired");
+  assert.ok(res2.healthy.includes(3013), "target-reached steady state is reported healthy, not repaired");
   console.log("PASS T8a target-reached steady state: no redeploy loop");
 }
 

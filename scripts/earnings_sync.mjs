@@ -2,6 +2,10 @@
 // scripts/earnings_sync.mjs — wire fleet earnings into append-only ledger + daily graph refresh.
 // Node >= 18, stdlib only.
 
+import { accountingTime, cents, eventId, meetsTarget, observation, rawCents } from "./balance_accounting.mjs";
+import { scanSurveyCompletionMarkers } from "./completions.mjs";
+export { scanSurveyCompletionMarkers, emitSurveyCompletedMarker } from "./completions.mjs";
+import { dataPaths } from "./data_paths.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,8 +15,7 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, "..");
 
 // Daily earnings tracking state
-const DAILY_EARNINGS_STATE_PATH = path.join(ROOT, "reports", "processed", ".daily_earnings_state.json");
-const DAILY_EARNINGS_LOG_PATH = path.join(ROOT, "reports", "daily_earnings.jsonl");
+const DAILY_EARNINGS_LOG_PATH = path.join(dataPaths(ROOT).reports, "daily_earnings.jsonl");
 
 const RATES_CONFIG_PATH = path.join(ROOT, "config", "earnings_rates.yaml");
 
@@ -139,111 +142,103 @@ export function saveSeenSet(filePath, seenData) {
   fs.writeFileSync(filePath, JSON.stringify(dataToSave, null, 2) + "\n", "utf-8");
 }
 
-// --- Daily earnings state management ---
+// The append-only ledger is also the restart journal. Only the driver writes
+// verified observations. A target file alone is never proof of a balance.
+export function latestObservation(port, rates = loadEarningsRates(), rows = readAll()) {
+  const account = rates.portMap[port];
+  return rows.findLast(row => row.account === account && row.version === 2 && row.verified === true);
+}
 
-/**
- * Load the daily earnings state (previous day's totals per port).
- * @param {string} filePath
- * @returns {{ version: number, last_sync_date: string|null, previous_totals: Record<string, {total_usd: number, ts: string}> }}
- */
-export function loadDailyEarningsState(filePath = DAILY_EARNINGS_STATE_PATH) {
-  if (!fs.existsSync(filePath)) {
-    return { version: 1, last_sync_date: null, previous_totals: {} };
+export function balanceUnits(port,reading,rates=loadEarningsRates()) {
+  if (!reading) return null;
+  if (reading.raw != null) return reading.raw;
+  const unit = rawCents(1,rates.accounts[rates.portMap[port]]);
+  return reading.cents % unit === 0 ? reading.cents / unit : null;
+}
+
+export function recordBalance(input, {rates = loadEarningsRates(), now = Date.now(), inboxDir = DEFAULT_INBOX, processedDir = DEFAULT_PROCESSED, reportsDir = null, targetUsd = 5} = {}) {
+  const ts = new Date(input.ts ?? now).toISOString();
+  if (input.ts === null) throw new Error("Invalid observation timestamp");
+  if (Date.parse(ts) > +new Date(now)) throw new Error("Future observation");
+  const simulated=input.simulated===true;
+  const previous = latestObservation(input.port, rates, readAll({simulated, reportsDir}));
+  const id = eventId(rates.portMap[input.port], ts, input.raw, input.withdrawalRaw ?? 0);
+  if (input.verified !== true) throw new Error("Unverified observation");
+  const row = previous?.event_id === id ? previous : observation({...input, ts}, rates, previous);
+  if(simulated) row.simulated=true;
+  // An unchanged reading on the next day must still establish a new opening.
+  const unchanged = previous?.date === row.date && previous.balance_raw === row.balance_raw && !input.withdrawalRaw;
+  const current = unchanged ? previous : row;
+  if (!unchanged && current !== previous)
+    appendSnapshot({...current, points_raw: current.balance_raw, note:"verified_balance", reportsDir});
+  if (meetsTarget(current, targetUsd, now)) {
+    fs.mkdirSync(inboxDir, {recursive:true});
+    const name = current.port + "_target_reached_" + current.event_id + ".json";
+    const file = path.join(inboxDir, name);
+    if (!fs.existsSync(file) && !hasVerifiedTarget(current.port, {now, targetUsd, rates, inboxDir, processedDir, reportsDir, simulated})) {
+      const tmp = file + "." + process.pid + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify({...current, type:"target_reached"}) + "\n", {mode:0o600});
+      fs.renameSync(tmp, file);
+    }
   }
+  return current;
+}
+
+function matchesObservation(marker, row) {
+  if (!row || (row.simulated??false)!==(marker.simulated??false) || marker.type !== "target_reached") return false;
+  return Object.entries(row).every(([key,value]) =>
+    ["note","points_raw"].includes(key) || marker[key] === value);
+}
+
+export function hasVerifiedTarget(port, {simulated=false, now = Date.now(), targetUsd = 5, rates = loadEarningsRates(),
+  inboxDir = DEFAULT_INBOX, processedDir = DEFAULT_PROCESSED, reportsDir = null} = {}) {
+  const row = latestObservation(port, rates, readAll({simulated, reportsDir}));
+  if (row?.port !== port || !meetsTarget(row, targetUsd, now)) return false;
+  const config = rates.accounts[row.account];
   try {
-    const raw = JSON.parse(fs.readFileSync(filePath, "utf-8"));
-    if (raw && typeof raw === "object") {
-      return {
-        version: raw.version || 1,
-        last_sync_date: raw.last_sync_date || null,
-        previous_totals: raw.previous_totals || {},
-      };
-    }
-  } catch (e) {
-    console.warn(`earnings_sync: failed to parse daily earnings state ${filePath}: ${e.message}`);
+    if (rawCents(row.balance_raw, config) !== cents(row.balance_usd) ||
+        rawCents(row.earned_today_raw, config) !== cents(row.earned_today_usd)) return false;
+  } catch { return false; }
+  return scanMarkerFiles(inboxDir, processedDir).some(file => {
+    try { return matchesObservation(JSON.parse(fs.readFileSync(file, "utf8")), row); }
+    catch { return false; }
+  });
+}
+
+// Rebuild daily summaries from verified observations, including days missed
+// while the supervisor was offline. Repeated syncs append only changed summaries.
+export function computeDailyEarnings({logFilePath = DAILY_EARNINGS_LOG_PATH,
+  inboxDir = DEFAULT_INBOX, processedDir = DEFAULT_PROCESSED, simulated = false} = {}) {
+  const counts = scanSurveyCompletionMarkers(inboxDir,processedDir,{simulated});
+  const rates = loadEarningsRates();
+  const latest = new Map();
+  for (const row of readAll({simulated})) {
+    if (row.version === 2 && row.verified === true) latest.set(row.account + "/" + row.date, row);
   }
-  return { version: 1, last_sync_date: null, previous_totals: {} };
-}
-
-/**
- * Save the daily earnings state.
- * @param {string} filePath
- * @param {{ version: number, last_sync_date: string|null, previous_totals: Record<string, any> }} state
- */
-export function saveDailyEarningsState(filePath = DAILY_EARNINGS_STATE_PATH, state) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const dataToSave = {
-    version: state.version || 1,
-    last_sync_date: state.last_sync_date ?? null,
-    previous_totals: state.previous_totals || {},
-  };
-  fs.writeFileSync(filePath, JSON.stringify(dataToSave, null, 2) + "\n", "utf-8");
-}
-
-/**
- * Compute and record daily earnings for all active accounts.
- * Called during daily heartbeat sync to track day-over-day deltas.
- * @param {Object} options
- * @param {string} [options.stateFilePath]
- * @param {string} [options.logFilePath]
- * @returns {{ recordsWritten: number, dailyRecords: Array<Object> }}
- */
-export function computeDailyEarnings({
-  stateFilePath = DAILY_EARNINGS_STATE_PATH,
-  logFilePath = DAILY_EARNINGS_LOG_PATH,
-} = {}) {
-  const state = loadDailyEarningsState(stateFilePath);
-  const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-  
-  // Load current balances from the latest snapshots
-  const currentBalances = latestPlatformBalances();
-  
+  for (const {port,date} of counts.values()) {
+    const account = rates.portMap[port];
+    const key = account+"/"+date;
+    if (!latest.has(key)) latest.set(key,{port,date,account,platform:rates.accounts[account].platform,
+      balance_usd:null, earned_today_usd:null, event_id:eventId("no-credit",port,date)});
+  }
+  const written = new Set();
+  if (fs.existsSync(logFilePath)) for (const line of fs.readFileSync(logFilePath,"utf8").split("\n")) {
+    try { written.add(JSON.parse(line).revision_id); } catch {}
+  }
   const dailyRecords = [];
-  
-  for (const [platform, entry] of currentBalances) {
-    if (String(platform).startsWith("_test")) continue;
-    
-    // Use platform name as key since multiple platforms can share a port
-    const stateKey = `platform_${platform}`;
-    const prevTotal = state.previous_totals[stateKey]?.total_usd ?? null;
-    
-    let dailyEarnings = null;
-    if (prevTotal !== null) {
-      dailyEarnings = Math.round((entry.balance_usd - prevTotal) * 100) / 100;
-    }
-    
-    const record = {
-      ts: new Date().toISOString(),
-      date: today,
-      port: entry.port,
-      platform,
-      current_total_usd: Math.round(entry.balance_usd * 100) / 100,
-      previous_day_total_usd: prevTotal !== null ? Math.round(prevTotal * 100) / 100 : null,
-      daily_earnings_usd: dailyEarnings,
-      surveys_completed: null, // Not tracked per-day in current architecture
-    };
-    
-    dailyRecords.push(record);
-    
-    // Update state with today's totals for tomorrow's comparison
-    state.previous_totals[stateKey] = {
-      total_usd: entry.balance_usd,
-      ts: new Date().toISOString(),
-    };
+  for (const row of latest.values()) {
+    const day = counts.get(row.port+"/"+row.date);
+    const revision_id = eventId(row.event_id,day?.count ?? 0,day?.totalCents ?? null);
+    if (written.has(revision_id)) continue;
+    dailyRecords.push({...row, revision_id, current_total_usd:row.balance_usd,
+      daily_earnings_usd:row.earned_today_usd, surveys_completed:day?.count ?? 0,
+      surveys_total_usd:day?.totalCents == null ? null : day.totalCents/100});
   }
-  
-  // Write records to append-only log
-  if (dailyRecords.length > 0) {
-    fs.mkdirSync(path.dirname(logFilePath), { recursive: true });
-    const logLines = dailyRecords.map(r => JSON.stringify(r)).join("\n") + "\n";
-    fs.appendFileSync(logFilePath, logLines, "utf-8");
+  if (dailyRecords.length) {
+    fs.mkdirSync(path.dirname(logFilePath), {recursive:true});
+    fs.appendFileSync(logFilePath, dailyRecords.map(r => JSON.stringify(r)).join("\n") + "\n");
   }
-  
-  // Save updated state
-  state.last_sync_date = today;
-  saveDailyEarningsState(stateFilePath, state);
-  
-  return { recordsWritten: dailyRecords.length, dailyRecords };
+  return {recordsWritten:dailyRecords.length, dailyRecords};
 }
 
 /**
@@ -260,7 +255,7 @@ export function queryDailyEarnings({ startDate, endDate, port } = {}) {
   }
   
   const lines = fs.readFileSync(DAILY_EARNINGS_LOG_PATH, "utf-8").trim().split("\n");
-  const results = [];
+  const results = new Map();
   
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -271,13 +266,13 @@ export function queryDailyEarnings({ startDate, endDate, port } = {}) {
       if (endDate && record.date > endDate) continue;
       if (port !== undefined && record.port !== port) continue;
       
-      results.push(record);
+      results.set(record.date + "/" + (record.account ?? record.platform), record);
     } catch (e) {
       // Skip malformed lines
     }
   }
   
-  return results;
+  return [...results.values()];
 }
 
 /**
@@ -332,30 +327,25 @@ export function scanMarkerFiles(inboxDir, processedDir) {
  * @returns {{ account: string, port: number, platform: string, usd_earned: number, points_raw: number|null }}
  */
 export function computeMarkerEarnings(marker, ratesConfig) {
+  if (marker.total_kind !== "absolute_balance" || marker.version != null) throw new Error("Ambiguous legacy total");
   const port = Number(marker.port);
   const account = ratesConfig.portMap[port] || marker.account;
   if (!account) {
     throw new Error(`Cannot resolve account for port ${marker.port} and no marker.account`);
   }
 
+  if (marker.account && marker.account !== account) throw new Error("Wrong account");
   const accountConfig = ratesConfig.accounts[account];
   const platform =
     accountConfig?.platform || marker.platform || account.split(":")[0];
   const conversion =
     accountConfig?.conversion || marker.conversion || "platform_displayed_usd";
 
-  let usd_earned = 0;
-  if (conversion === "points_to_usd") {
-    const rate = accountConfig?.rate != null ? Number(accountConfig.rate) : 0.01;
-    const total_raw = Number(marker.total_raw) || 0;
-    usd_earned = total_raw * rate;
-  } else {
-    // platform_displayed_usd
-    usd_earned = Number(marker.total_usd) || 0;
-  }
-
-  usd_earned = Math.round(usd_earned * 100) / 100;
-  const points_raw = marker.total_raw != null ? Number(marker.total_raw) : null;
+  if (!["platform_displayed_usd", "points_to_usd"].includes(conversion)) throw new Error("Unknown conversion");
+  const points_raw = conversion === "points_to_usd" ? marker.total_raw : null;
+  const amount = conversion === "points_to_usd"
+    ? rawCents(points_raw, accountConfig) : cents(marker.total_usd);
+  const usd_earned = amount / 100; // Legacy API name, absolute balance only.
 
   return {
     account,
@@ -367,39 +357,12 @@ export function computeMarkerEarnings(marker, ratesConfig) {
 }
 
 import { execFileSync } from "node:child_process";
-import { appendSnapshot, latestBalances, latestPlatformBalances } from "./earnings_ledger.mjs";
+import { appendSnapshot, readAll, latestBalances, latestPlatformBalances } from "./earnings_ledger.mjs";
 
-const DEFAULT_INBOX = path.join(ROOT, "reports", "inbox");
-const DEFAULT_PROCESSED = path.join(ROOT, "reports", "processed");
-const DEFAULT_SEEN_FILE = path.join(ROOT, "reports", ".earnings_sync_seen.json");
+const DEFAULT_INBOX = path.join(dataPaths(ROOT).reports, "inbox");
+const DEFAULT_PROCESSED = path.join(dataPaths(ROOT).reports, "processed");
+const DEFAULT_SEEN_FILE = path.join(dataPaths(ROOT).reports, ".earnings_sync_seen.json");
 const DEFAULT_GRAPH_BUILDER = path.join(ROOT, "scripts", "build_earnings_graph.mjs");
-
-/**
- * Extract chronological timestamp for sorting markers.
- * @param {Object} marker
- * @param {string} filePath
- * @returns {number}
- */
-function getMarkerTimestamp(marker, filePath) {
-  if (marker && marker.ts) {
-    const t = new Date(marker.ts).getTime();
-    if (!isNaN(t)) return t;
-  }
-  const base = path.basename(filePath);
-  const match = base.match(/_(\d{8})_(\d{6})/);
-  if (match) {
-    const dStr = match[1];
-    const tStr = match[2];
-    const iso = `${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}T${tStr.slice(0, 2)}:${tStr.slice(2, 4)}:${tStr.slice(4, 6)}Z`;
-    const t = new Date(iso).getTime();
-    if (!isNaN(t)) return t;
-  }
-  try {
-    return fs.statSync(filePath).mtimeMs;
-  } catch {
-    return Date.now();
-  }
-}
 
 /**
  * Synchronize earnings markers into the ledger and update graph.
@@ -430,77 +393,66 @@ export function syncEarnings({
 
   // Filter for unseen markers
   const unseen = [];
+  const quarantined = [];
   for (const filePath of markerFiles) {
     const filename = path.basename(filePath);
-    if (seenData.seen && seenData.seen[filename]) {
-      continue;
-    }
     let data;
     try {
       data = JSON.parse(fs.readFileSync(filePath, "utf-8"));
     } catch (e) {
-      if (!silent) console.warn(`earnings_sync: failed to parse ${filePath}: ${e.message}`);
+      quarantined.push({file:filename, reason:"Invalid JSON"});
       continue;
     }
-    if (!data || data.type !== "target_reached") {
+    if (!data || data.simulated || data.type !== "target_reached") {
       continue;
     }
-    unseen.push({ filePath, filename, data });
+    if (data.version == null && seenData.seen[filename]) continue;
+    unseen.push({ filename, data });
   }
 
   // Sort chronologically
-  unseen.sort((a, b) => getMarkerTimestamp(a.data, a.filePath) - getMarkerTimestamp(b.data, b.filePath));
+  unseen.sort((a, b) => Date.parse(a.data.ts) - Date.parse(b.data.ts));
 
   const snapshotsAppended = [];
   let markersProcessed = 0;
-
-  for (const item of unseen) {
-    const { filename, data } = item;
-    let earnedInfo;
+  const journal = readAll();
+  const ids = new Map(journal.filter(row => row.event_id).map(row => [row.event_id, row]));
+  const balances = latestBalances();
+  for (const {filename, data} of unseen) {
     try {
-      earnedInfo = computeMarkerEarnings(data, ratesConfig);
-    } catch (e) {
-      if (!silent) console.warn(`earnings_sync: skipping marker ${filename}: ${e.message}`);
-      continue;
+      if (typeof data.ts !== "string" || !Number.isFinite(Date.parse(data.ts)) || Date.parse(data.ts) > Date.now())
+        throw new Error("Invalid observation timestamp");
+      if (data.version === 2) {
+        const row = ids.get(data.event_id);
+        if (!row?.verified || !matchesObservation(data,row)) throw new Error("Unverified marker");
+        if (seenData.seen[row.event_id]) continue;
+        seenData.seen[row.event_id] = {processed_at:new Date().toISOString(), port:row.port};
+      } else {
+        const {account, port, platform, usd_earned:balance_usd, points_raw} = computeMarkerEarnings(data, ratesConfig);
+        const ts = new Date(data.ts).toISOString();
+        const id = eventId("legacy", account, ts, balance_usd, points_raw);
+        if (ids.has(id) || seenData.seen[id]) continue;
+        const prior = balances.get(account);
+        if (prior && (prior.version === 2 || Date.parse(ts) <= Date.parse(prior.ts)))
+          throw new Error("Stale or superseded legacy balance");
+        const entry = {account, port, platform, ts, balance_usd, points_raw, event_id:id, note:"legacy_absolute_balance"};
+        if (prior?.balance_usd !== balance_usd) {
+          appendSnapshot(entry);
+          snapshotsAppended.push({...entry, marker:filename});
+        }
+        balances.set(account,entry);
+        ids.set(id,entry);
+        seenData.seen[id] = {processed_at:new Date().toISOString(), port, balance_usd};
+      }
+      markersProcessed++;
+    } catch (error) {
+      quarantined.push({file:filename, reason:error.message});
     }
-
-    const { account, port, platform, usd_earned, points_raw } = earnedInfo;
-    const currentBalances = latestBalances();
-    const lastKnownEntry = currentBalances.get(account);
-    const last_known_balance = lastKnownEntry?.balance_usd != null ? Number(lastKnownEntry.balance_usd) : 0;
-
-    // Platform markers report the CURRENT cumulative balance. Record it verbatim
-    // so a redemption (balance going DOWN) shows up as a negative delta in the
-    // ledger — do NOT clamp back up to the previous high-water mark.
-    const new_balance = Math.round(usd_earned * 100) / 100;
-
-    if (new_balance !== last_known_balance) {
-      appendSnapshot({
-        account,
-        port,
-        platform,
-        balance_usd: new_balance,
-        points_raw: points_raw != null ? Number(points_raw) : null,
-        note: `target_reached ${filename}`,
-      });
-      snapshotsAppended.push({
-        account,
-        port,
-        platform,
-        balance_usd: new_balance,
-        points_raw,
-        marker: filename,
-      });
-    }
-
-    seenData.seen[filename] = {
-      processed_at: new Date().toISOString(),
-      account,
-      port,
-      usd_earned,
-      balance_usd: new_balance,
-    };
-    markersProcessed++;
+  }
+  if (quarantined.length) {
+    const file = path.join(path.dirname(seenFilePath), "accounting_review.json");
+    fs.mkdirSync(path.dirname(file), {recursive:true});
+    fs.writeFileSync(file, JSON.stringify(quarantined,null,2) + "\n", {mode:0o600});
   }
 
   // Persist seen-set after processing markers
@@ -508,61 +460,17 @@ export function syncEarnings({
     saveSeenSet(seenFilePath, seenData);
   }
 
-  // Handle daily heartbeat if requested and no markers were processed
+  // A scheduler tick has no new balance evidence. Never seed or copy balances.
   const heartbeatsAppended = [];
-  if (dailyHeartbeat && markersProcessed === 0) {
-    const heartbeatTs = new Date().toISOString();
-    const currentBalances = latestBalances();
-    const activeAccounts = Object.keys(ratesConfig.accounts).filter(
-      (acct) => !acct.startsWith("_test:")
-    );
-
-    for (const acct of activeAccounts) {
-      const entry = currentBalances.get(acct);
-      const last_known_balance = entry?.balance_usd != null ? Number(entry.balance_usd) : 0;
-      const points_raw = entry?.points_raw != null ? Number(entry.points_raw) : null;
-      const port = ratesConfig.accounts[acct]?.ports?.[0] ?? (entry?.port ?? 0);
-      const platform = ratesConfig.accounts[acct]?.platform ?? entry?.platform ?? acct.split(":")[0];
-
-      appendSnapshot({
-        ts: heartbeatTs,
-        account: acct,
-        port,
-        platform,
-        balance_usd: last_known_balance,
-        points_raw,
-        note: "daily_sync",
-      });
-
-      heartbeatsAppended.push({
-        ts: heartbeatTs,
-        account: acct,
-        port,
-        platform,
-        balance_usd: last_known_balance,
-        points_raw,
-      });
-    }
-
+  const daily = computeDailyEarnings({inboxDir, processedDir});
+  if (dailyHeartbeat) {
     seenData.last_daily_sync_ts = Date.now();
     saveSeenSet(seenFilePath, seenData);
-    
-    // Compute and record daily earnings deltas
-    const dailyResult = computeDailyEarnings();
-    if (dailyResult.recordsWritten > 0 && !silent) {
-      console.log(`Daily earnings recorded: ${dailyResult.recordsWritten} agents`);
-      for (const rec of dailyResult.dailyRecords) {
-        const dailyStr = rec.daily_earnings_usd !== null 
-          ? `$${rec.daily_earnings_usd.toFixed(2)}` 
-          : "first day";
-        console.log(`  ${rec.platform} (port ${rec.port}): total=$${rec.current_total_usd.toFixed(2)}, today=${dailyStr}`);
-      }
-    }
   }
 
   // Rebuild graph if any snapshots or heartbeats were appended, or if forceGraph requested
   let graphRebuilt = false;
-  if (snapshotsAppended.length > 0 || heartbeatsAppended.length > 0 || forceGraph) {
+  if (snapshotsAppended.length > 0 || daily.recordsWritten || dailyHeartbeat || forceGraph) {
     if (fs.existsSync(graphBuilderPath)) {
       try {
         execFileSync(process.execPath, [graphBuilderPath], {
@@ -577,7 +485,7 @@ export function syncEarnings({
   }
 
   return {
-    markersProcessed,
+    markersProcessed, quarantined,
     snapshotsAppended,
     heartbeatsAppended,
     graphRebuilt,
@@ -595,7 +503,7 @@ if (isCLI) {
   
   // Handle --daily-earnings query mode
   if (showDailyEarnings) {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = accountingTime().date;
     console.log("=== Daily Earnings Report ===");
     
     // Show today's earnings
@@ -606,8 +514,8 @@ if (isCLI) {
       for (const rec of records) {
         const dailyStr = rec.daily_earnings_usd !== null 
           ? `$${rec.daily_earnings_usd.toFixed(2)}` 
-          : "first day";
-        console.log(`  ${rec.platform} (port ${rec.port}): total=$${rec.current_total_usd.toFixed(2)}, today=${dailyStr}`);
+          : "unknown (review required)";
+        console.log(`  ${rec.platform} (port ${rec.port}): total=$${rec.current_total_usd?.toFixed(2) ?? "unknown"}, today=${dailyStr}`);
         if (rec.daily_earnings_usd !== null) {
           dayTotal += rec.daily_earnings_usd;
         }
@@ -620,7 +528,7 @@ if (isCLI) {
     // Show last 7 days summary
     const weekAgo = new Date();
     weekAgo.setDate(weekAgo.getDate() - 7);
-    const weekStart = weekAgo.toISOString().slice(0, 10);
+    const weekStart = accountingTime(weekAgo).date;
     records = queryDailyEarnings({ startDate: weekStart, endDate: today });
     
     if (records.length > 0) {
@@ -650,7 +558,7 @@ if (isCLI) {
     silent: false,
   });
 
-  console.log(`Markers processed: ${res.markersProcessed}`);
+  console.log(`Markers processed: ${res.markersProcessed}, quarantined: ${res.quarantined.length}`);
   console.log(`Snapshots appended: ${res.snapshotsAppended.length}`);
   if (res.heartbeatsAppended.length > 0) {
     console.log(`Daily heartbeats appended: ${res.heartbeatsAppended.length}`);

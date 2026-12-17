@@ -152,7 +152,7 @@ console.log("[test] 3. tryExecuteFastPath does NOT click Next when groups remain
               { role: "radio", label: "Yes", selector: "#q1-yes", x: 100, y: 150, w: 20, h: 20, isSubmitOrNext: false },
             ],
             questionGroups: [
-              { title: "Do you agree?", isVisible: true, hasChecked: false, options: [{ role: "radio", type: "radio", label: "Yes", selector: "#q1-yes", x: 100, y: 150, w: 20, h: 20, checked: false }, { role: "radio", type: "radio", label: "No", selector: "#q1-no", x: 100, y: 180, w: 20, h: 20, checked: false }] },
+              { title: 'Please choose "Yes".', isVisible: true, hasChecked: false, options: [{ role: "radio", type: "radio", label: "Yes", selector: "#q1-yes", x: 100, y: 150, w: 20, h: 20, checked: false }, { role: "radio", type: "radio", label: "No", selector: "#q1-no", x: 100, y: 180, w: 20, h: 20, checked: false }] },
               { title: "Write an essay", isVisible: true, hasChecked: false, options: [{ role: "textbox", tag: "textarea", label: "Essay", selector: "#essay", x: 100, y: 250, w: 200, h: 100 }] },
             ],
             nextButton: { role: "button", label: "Next", selector: "#btn-next", x: 200, y: 450, w: 80, h: 40, isSubmitOrNext: true },
@@ -166,7 +166,7 @@ console.log("[test] 3. tryExecuteFastPath does NOT click Next when groups remain
             { role: "textbox", tag: "textarea", label: "Essay", selector: "#essay", x: 100, y: 250, w: 200, h: 100, isSubmitOrNext: false },
           ],
           questionGroups: [
-            { title: "Do you agree?", isVisible: true, hasChecked: true, options: [] },
+            { title: 'Please choose "Yes".', isVisible: true, hasChecked: true, options: [] },
             { title: "Write an essay", isVisible: true, hasChecked: false, options: [{ role: "textbox", tag: "textarea", label: "Essay", selector: "#essay", x: 100, y: 250, w: 200, h: 100 }] },
           ],
           nextButton: { role: "button", label: "Next", selector: "#btn-next", x: 200, y: 450, w: 80, h: 40, isSubmitOrNext: true },

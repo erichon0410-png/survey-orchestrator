@@ -13,6 +13,7 @@
 // CLI (standalone): node scripts/earnings_ledger.mjs
 //   Runs a self-test: appends a test snapshot, reads it back, prints latestBalances().
 
+import { dataPaths } from "./data_paths.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +21,10 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, "..");
-const LEDGER_PATH = path.join(ROOT, "reports", "earnings_ledger.jsonl");
+
+function resolveLedgerPath(reportsDir = null) {
+  return path.join(reportsDir || dataPaths(ROOT).reports, "earnings_ledger.jsonl");
+}
 
 // --- API ---
 
@@ -28,11 +32,13 @@ const LEDGER_PATH = path.join(ROOT, "reports", "earnings_ledger.jsonl");
  * Append a single balance snapshot to the ledger.
  * @param {{account: string, port: number, platform: string, balance_usd: number, points_raw: number|null, note?: string}} entry
  */
-export function appendSnapshot({ account, port, platform, balance_usd, points_raw = null, note = "", ts = null }) {
+export function appendSnapshot({ account, port, platform, balance_usd, points_raw = null, note = "", ts = null, reportsDir = null, ...metadata }) {
   if (!account || port == null || !platform || balance_usd == null) {
     throw new Error("appendSnapshot: account, port, platform, balance_usd are required");
   }
+  const targetPath = resolveLedgerPath(reportsDir);
   const line = JSON.stringify({
+    ...metadata,
     ts: ts || new Date().toISOString(),
     account,
     port,
@@ -41,22 +47,23 @@ export function appendSnapshot({ account, port, platform, balance_usd, points_ra
     points_raw: points_raw != null ? Number(points_raw) : null,
     note: note || "",
   });
-  fs.mkdirSync(path.dirname(LEDGER_PATH), { recursive: true });
-  fs.appendFileSync(LEDGER_PATH, line + "\n", "utf-8");
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.appendFileSync(targetPath, line + "\n", "utf-8");
 }
 
 /**
  * Read the entire ledger into an array of parsed entries.
  * @returns {Array<Object>}
  */
-export function readAll() {
-  if (!fs.existsSync(LEDGER_PATH)) return [];
-  const text = fs.readFileSync(LEDGER_PATH, "utf-8").trim();
+export function readAll({simulated=false, reportsDir = null}={}) {
+  const targetPath = resolveLedgerPath(reportsDir);
+  if (!fs.existsSync(targetPath)) return [];
+  const text = fs.readFileSync(targetPath, "utf-8").trim();
   if (!text) return [];
   return text.split("\n").map((line) => {
     try { return JSON.parse(line); }
     catch { return null; }
-  }).filter(Boolean);
+  }).filter(row=>row && (row.simulated ?? false)===simulated);
 }
 
 /**
@@ -77,7 +84,7 @@ export function latestBalances() {
  *
  * Why this exists: a single real platform can appear under two account keys in
  * the ledger (a historical real email + a config placeholder, e.g.
- * "swagbucks:erichong...@gmail.com" and "swagbucks:user02@example.com").
+ * "swagbucks:account@example.invalid" and "swagbucks:user02@example.com").
  * latestBalances() is per-account-key, so summing it counts that platform twice
  * (the "double-count"). Any surface that displays a TOTAL current balance must
  * use this accessor instead. Sync's per-account lookups still use latestBalances().
@@ -111,8 +118,8 @@ export function seriesFor(account) {
 /**
  * Get the ledger file path (for external consumers).
  */
-export function ledgerPath() {
-  return LEDGER_PATH;
+export function ledgerPath(reportsDir = null) {
+  return resolveLedgerPath(reportsDir);
 }
 
 // --- CLI self-test ---
@@ -120,7 +127,8 @@ const isCLI = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(
 
 if (isCLI) {
   console.log("=== earnings_ledger.mjs self-test ===");
-  console.log(`Ledger path: ${LEDGER_PATH}`);
+  const targetPath = ledgerPath();
+  console.log(`Ledger path: ${targetPath}`);
 
   // Round-trip test: append then read back
   const testEntry = {
@@ -149,11 +157,11 @@ if (isCLI) {
   console.log(`\n  GRAND TOTAL: $${grandTotal.toFixed(2)}`);
 
   // Clean up test entry (remove last line if it's the test)
-  const allLines = fs.readFileSync(LEDGER_PATH, "utf-8").trim().split("\n");
+  const allLines = fs.readFileSync(targetPath, "utf-8").trim().split("\n");
   const cleaned = allLines.filter((line) => {
     try { return JSON.parse(line).account !== "_test:selftest@example.com"; }
     catch { return true; }
   });
-  fs.writeFileSync(LEDGER_PATH, cleaned.join("\n") + "\n", "utf-8");
+  fs.writeFileSync(targetPath, cleaned.join("\n") + "\n", "utf-8");
   console.log("\nTest entry cleaned up. Self-test PASSED.");
 }

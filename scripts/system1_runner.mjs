@@ -9,7 +9,7 @@ import { harvestControls, harvestMultiContext } from "./harvest_controls.mjs";
 import { enumerateContexts } from "./frame_traversal.mjs";
 import { evaluateControls, evaluateControlsNeural, MEI_LIN_CHEN_PERSONA } from "./system1_decision.mjs";
 import { getPacingSchedule, sleep, enforcePageDwell } from "./human_pacer.mjs";
-import { stealthClick, getVirtualCursorScript } from "./stealth_mouse.mjs";
+import { stealthClick } from "./stealth_mouse.mjs";
 import { selectPageTarget, withBidiClient, createBidiSend, connectBidi } from "./cdp_readonly.mjs";
 import { isRewardPortalHost } from "./platform_lock.mjs";
 import { browserActions } from "./bidi_control.mjs";
@@ -69,8 +69,8 @@ function clickInSourceContext(client, control, options = {}) {
 // page signature of the last Next click; if the page is unchanged we re-scan for
 // validation errors / unanswered groups and refuse after MAX_BLIND_NEXT clicks.
 export const MAX_BLIND_NEXT = 2;
-const nextTracker = { sig: null, clicks: 0 };
-export function resetNextGuard() { nextTracker.sig = null; nextTracker.clicks = 0; }
+const nextTracker = new Map();
+export function resetNextGuard() { nextTracker.clear(); }
 
 export const SCAN_EXPR = `(() => {
   const vis = (el) => { try { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; } catch (e) { return false; } };
@@ -79,11 +79,11 @@ export const SCAN_EXPR = `(() => {
   const title = (document.title || '').trim();
   const notMsg = 'title,head,html,body,h1,h2,h3,h4,h5,h6,header,nav';
   const errors = [...document.querySelectorAll(errSel)].filter((e) => vis(e) && !e.matches(notMsg) && !e.closest('h1,h2,h3,h4,h5,h6,title,header,nav')).map((e) => (e.innerText || '').trim()).filter((t) => t && t.length < 300 && t !== title).slice(0, 5);
-  const hit = /please (answer|select|choose|complete|enter|provide|respond)|(this|the) (question|field) is required|required (question|field)|you must (answer|select)|you missed|answer (all|every) question/i.exec(text);
+  const hit = /please (answer (this|all)|select (an|at least one) (option|answer)|complete (all|this)|enter a valid|provide a response|respond to)|(this|the) (question|field) is required|required (question|field)|you must (answer|select)|you missed|answer (all|every) question/i.exec(text);
   const groups = {};
   document.querySelectorAll('input[type=radio]').forEach((r) => { if (!r.name) return; const g = groups[r.name] || (groups[r.name] = { v: false, c: false }); if (vis(r) || (r.parentElement && vis(r.parentElement))) g.v = true; if (r.checked) g.c = true; });
   const unansweredRadio = Object.keys(groups).filter((k) => groups[k].v && !groups[k].c);
-  const emptyRequired = [...document.querySelectorAll('input[required]:not([type=radio]):not([type=checkbox]):not([type=hidden]), textarea[required], select[required]')].filter((e) => vis(e) && !e.value).map((e) => e.name || e.id || e.tagName);
+  const emptyRequired = [...document.querySelectorAll('input[required]:not([type=radio]):not([type=hidden]), textarea[required], select[required]')].filter((e) => vis(e) && !e.disabled && (e.type === "checkbox" ? !e.checked : !e.value.trim() || !e.validity.valid)).map((e) => e.name || e.id || e.tagName);
   const names = [...document.querySelectorAll('input:not([type=hidden]), select, textarea')].filter(vis).map((e) => (e.name || e.id || e.type || e.tagName)).sort().join(',');
   // SPA steps often reuse URL, field IDs and names. Identify the question and
   // option schema as well, but never include checked state or entered answers:
@@ -96,7 +96,8 @@ export const SCAN_EXPR = `(() => {
       e.getAttribute('aria-label') || '',
       e.options ? [...e.options].map(o => [o.value, o.textContent]) : null]);
   const sig = location.href + '|' + JSON.stringify([names, prompts, fields, names || fields.length || prompts.length ? '' : text.slice(0, 300)]);
-  return { sig, url: location.origin === 'null' ? location.protocol + location.pathname : location.origin + location.pathname, title, errors, textHit: hit ? hit[0] : null, unansweredRadio, emptyRequired };
+  const invalid = [...document.querySelectorAll('[aria-invalid="true"],input:invalid,textarea:invalid,select:invalid')].some(vis);
+  return { sig, invalid, url: location.origin === 'null' ? location.protocol + location.pathname : location.origin + location.pathname, title, errors, textHit: hit ? hit[0] : null, unansweredRadio, emptyRequired };
 })()`;
 
 export async function scanPageForUnanswered(bidi, context) {
@@ -107,23 +108,21 @@ export async function scanPageForUnanswered(bidi, context) {
  * Decide whether a Next/Continue click may proceed.
  * @returns {Promise<{allow: boolean, reason?: string, scan?: Object}>}
  */
-export async function guardNextClick(bidi, { strict = false, context } = {}) {
+export async function guardNextClick(bidi, { port, context } = {}) {
   let scan = null;
-  try { scan = await scanPageForUnanswered(bidi, context); } catch {}
+  try { scan = await scanPageForUnanswered(bidi, context); } catch { return {allow:false,reason:"scan_failed"}; }
   if (!scan || typeof scan.sig !== "string") return { allow: true };
-  const prior = scan.sig === nextTracker.sig ? nextTracker.clicks : 0;
-  if (scan.sig !== nextTracker.sig) { nextTracker.sig = scan.sig; nextTracker.clicks = 0; }
+  const key = JSON.stringify([port, context, scan.sig]);
+  const prior = nextTracker.get(key) || 0;
   const flagged = (scan.errors?.length || 0) + (scan.unansweredRadio?.length || 0) + (scan.emptyRequired?.length || 0) > 0 || !!scan.textHit;
-  const missing = (scan.unansweredRadio?.length || 0) + (scan.emptyRequired?.length || 0) > 0;
-  if ((prior >= 1 && missing) || (strict && missing)) {
-    console.log(`[fastpath] NOT clicking Next: page unchanged/unanswered. errors=${JSON.stringify(scan.errors)} unansweredRadio=${JSON.stringify(scan.unansweredRadio)} emptyRequired=${JSON.stringify(scan.emptyRequired)} hit=${scan.textHit}`);
+  if (flagged || scan.invalid) {
     return { allow: false, reason: "validation_unanswered", scan };
   }
   if (prior >= MAX_BLIND_NEXT) {
     console.log(`[fastpath] NOT clicking Next: ${prior} clicks did not advance the page`);
     return { allow: false, reason: "next_not_advancing", scan };
   }
-  nextTracker.clicks++;
+  nextTracker.set(key,prior+1);
   return { allow: true, scan };
 }
 
@@ -472,6 +471,8 @@ async function runFastPath(client, options = {}) {
     };
   }
 
+  const terminal = classifyPageState(harvested, harvested || {});
+  if (terminal.stop) return {handled:false, stop:true, reason:terminal.reason, pageState:terminal};
   if (!harvested || !Array.isArray(harvested.controls) || harvested.controls.length === 0) {
     const state = classifyPageState(harvested || {}, { url: harvested?.url, title: harvested?.title, bodyText: harvested?.bodyText });
     return {
@@ -590,7 +591,7 @@ async function runFastPath(client, options = {}) {
               if (!inp) inp = document.querySelector('input[type=text], input[type=number], input:not([type=hidden]):not([type=radio]):not([type=checkbox]):not([type=submit]):not([type=button]), textarea');
               if (!inp) return false;
               inp.focus();
-              const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+              const nativeSetter = Object.getOwnPropertyDescriptor((inp.tagName === "TEXTAREA" ? window.HTMLTextAreaElement : window.HTMLInputElement).prototype, "value")?.set;
               if (nativeSetter) nativeSetter.call(inp, ${JSON.stringify(textVal)});
               else inp.value = ${JSON.stringify(textVal)};
               const k = Object.keys(inp).find(x => x.startsWith('__reactProps') || x.startsWith('__reactEventHandlers'));
@@ -791,7 +792,7 @@ async function runFastPath(client, options = {}) {
         if (!inp) inp = document.querySelector('input[type=text], input[type=number], input:not([type=hidden]):not([type=radio]):not([type=checkbox]):not([type=submit]):not([type=button]), textarea');
         if (!inp) return false;
         inp.focus();
-        const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+        const nativeSetter = Object.getOwnPropertyDescriptor((inp.tagName === "TEXTAREA" ? window.HTMLTextAreaElement : window.HTMLInputElement).prototype, "value")?.set;
         if (nativeSetter) nativeSetter.call(inp, ${JSON.stringify(textVal)});
         else inp.value = ${JSON.stringify(textVal)};
         const k = Object.keys(inp).find(x => x.startsWith('__reactProps') || x.startsWith('__reactEventHandlers'));
@@ -907,6 +908,7 @@ async function runFastPath(client, options = {}) {
  * @returns {Promise<Object>}
  */
 export async function tryExecuteFastPath(port, options = {}) {
+  options = {...options, port};
   try {
     if (typeof options.send === "function") {
       return await runFastPath(options.send, options);
@@ -917,11 +919,6 @@ export async function tryExecuteFastPath(port, options = {}) {
     }
 
     return await withBidiSession(port, options, async (bidi, context, meta) => {
-      if (!meta?.isIframe) {
-        const cursor = getVirtualCursorScript();
-        await bidi.bidi("script.addPreloadScript", { functionDeclaration: cursor, contexts: [context] });
-        await bidi.evaluate(`(${cursor})()`, context);
-      }
       return await runFastPath(bidi, { ...options, context, isIframe: meta?.isIframe });
     });
   } catch (err) {
@@ -933,7 +930,8 @@ export async function tryExecuteFastPath(port, options = {}) {
 }
 
 if (process.argv[1] && path.basename(process.argv[1]) === "system1_runner.mjs") {
-  const port = parseInt(process.argv[2] || "3014", 10);
+  const port = Number(process.argv[2] ?? "3014");
+  if (![3013,3014].includes(port)) throw Error("Inactive port");
   tryExecuteFastPath(port).then((res) => {
     console.log(JSON.stringify(res, null, 2));
     process.exit(res.handled ? 0 : 1);

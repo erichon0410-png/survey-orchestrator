@@ -30,10 +30,10 @@ try {
 let channelList = "";
 try {
   channelList = execSync("hermes send --list discord", { encoding: "utf8" });
-  const required = ["agent-3013", "agent-3014", "agent-3015", "agent-3016", "agent-3017", "survey-reports"];
+  const required = ["agent-3013", "agent-3014", "survey-reports"];
   const hasAgents = required.every((ch) => channelList.includes(ch) || channelList.includes(`#${ch}`));
   if (hasAgents) {
-    console.log("✓ Discord channels: all 5 agent channels + #survey-reports registered");
+    console.log("✓ Discord channels: both active agent channels + #survey-reports registered");
   } else {
     console.log("! Discord channels: some channels not yet registered in gateway");
   }

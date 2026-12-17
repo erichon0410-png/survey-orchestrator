@@ -35,6 +35,7 @@ test('reasonPageAction parses valid markdown-wrapped JSON response', async () =>
     const plan = await reasonPageAction({
       screenshot: Buffer.from('fake-png'),
       apiKey: 'mock-key',
+      mockResponse:globalThis.fetch,
       models: ['mock/model'],
     });
     assert.ok(plan);
@@ -48,7 +49,7 @@ test('reasonPageAction parses valid markdown-wrapped JSON response', async () =>
   }
 });
 
-test('reasonPageAction tries next model on HTTP error', async () => {
+test('reasonPageAction stops after first model on HTTP error', async () => {
   const originalFetch = globalThis.fetch;
   let callCount = 0;
   globalThis.fetch = async (url, opts) => {
@@ -77,12 +78,11 @@ test('reasonPageAction tries next model on HTTP error', async () => {
     const plan = await reasonPageAction({
       screenshot: Buffer.from('fake-png'),
       apiKey: 'mock-key',
+      mockResponse:globalThis.fetch,
       models: ['model1', 'model2'],
     });
-    assert.ok(plan);
-    assert.equal(callCount, 2);
-    assert.equal(plan.model, 'model2');
-    assert.equal(plan.actions[0].value, '12345');
+    assert.equal(plan,null);
+    assert.equal(callCount,1);
   } finally {
     globalThis.fetch = originalFetch;
   }

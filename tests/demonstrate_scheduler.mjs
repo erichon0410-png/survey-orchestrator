@@ -1,3 +1,4 @@
+import { logs as isolatedLogs } from "./lib/isolated_data.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +7,7 @@ import { syncEarnings } from "../scripts/earnings_sync.mjs";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, "..");
-const SUPERVISOR_LOG = path.join(ROOT, "logs", "supervisor.log");
+const SUPERVISOR_LOG = path.join(isolatedLogs, "supervisor.log");
 
 function iso() {
   return new Date().toISOString();

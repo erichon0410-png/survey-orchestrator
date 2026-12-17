@@ -1,3 +1,4 @@
+import "./lib/isolated_data.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,7 +14,7 @@ assert.equal(HARNESS, "dsh", "HARNESS must default to 'dsh'");
 const driverSrc = fs.readFileSync(path.join(process.cwd(), "scripts", "survey_driver.mjs"), "utf-8");
 assert.ok(driverSrc.includes('HARNESS === "dsh"'), "Driver must have HARNESS === 'dsh' branch");
 assert.ok(driverSrc.includes('spawn("dsh"'), "Driver must spawn 'dsh' in dsh branch");
-assert.ok(driverSrc.includes('SPARK_API_KEY: "spark-local"'), "Driver must pass SPARK_API_KEY to dsh");
+assert.doesNotMatch(driverSrc, /SPARK_API_KEY:\s*"/, "No embedded credentials");
 assert.ok(driverSrc.includes('DSH_PERMISSION_MODE: "danger-full-access"'), "Driver must pass danger-full-access to dsh");
 assert.ok(driverSrc.includes('survey_agent.patch.yml'), "Driver must reference survey_agent.patch.yml");
 

@@ -1,3 +1,4 @@
+import { sites,parseBalance } from "../scripts/sites.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -49,7 +50,7 @@ async function fixture(t, name) {
   t.after(() => bidi.close());
   const sessionCalls = [];
   const requests = [];
-  const sandbox = {
+  const sandbox = { sites, parseBalance,
     Buffer, AbortSignal, browserActions, harvestControls,
     console: { log() {}, error() {} },
     process: { env: {}, argv: [] },
@@ -62,8 +63,8 @@ async function fixture(t, name) {
       return fn(bidi, page.context, { target: page, isIframe: false });
     },
     fetch: async (url, options) => {
-      if (url === 'http://offline.test:8088/health') return { ok: true };
-      assert.equal(url, 'http://offline.test:8088/v1/chat/completions', 'no real network calls are allowed');
+      if (url === 'http://127.0.0.1:8088/health') return { ok: true };
+      assert.equal(url, 'http://127.0.0.1:8088/v1/chat/completions', 'no real network calls are allowed');
       requests.push(JSON.parse(options.body));
       return { ok: true, json: async () => ({ choices: [{ message: { content: '(0.25, 0.5)' } }] }) };
     },
@@ -90,7 +91,7 @@ await test('balance decodes a DOM-extracted BiDi object and selects the Swagbuck
   assert.equal(peer.commands.find(c => c.method === 'script.evaluate').params.target.context, page.context);
 });
 
-await test('balance fallback still recognizes text numbers near SB', async t => {
+await test('reward text outside a balance selector cannot establish credit', async t => {
   const { peer, api } = await fixture(t, 'read_balance');
   peer.evaluateValue = expression => vm.runInNewContext(expression, {
     NodeFilter: { SHOW_TEXT: 4 },
@@ -102,7 +103,7 @@ await test('balance fallback still recognizes text numbers near SB', async t => 
       },
     },
   });
-  assert.deepEqual(plain(await api.readSwagbucksBalance(port)), { raw: 1234, text: '1,234 SB', fallback: true });
+  assert.equal(await api.readSwagbucksBalance(port),null);
 });
 
 await test('balance returns null for absent balance and propagates evaluation failures', async t => {
@@ -114,7 +115,7 @@ await test('balance returns null for absent balance and propagates evaluation fa
 
 await test('vision captures native BiDi screenshot and sends exact PNG bytes with instruction/options', async t => {
   const { peer, api, requests, sessionCalls, bidi } = await fixture(t, 'vision_grounder');
-  const result = await api.captureAndGround(port, { instruction: 'click Next', host: 'offline.test', port: 8088, timeoutMs: 1000, match: 'swagbucks' });
+  const result = await api.captureAndGround(port, { approvedFixture:true, instruction: 'click Next', host: '127.0.0.1', port: 8088, timeoutMs: 1000, match: 'swagbucks' });
   assert.deepEqual(plain(result), { action: 'click', coordinate: [0.25, 0.5] });
   assert.deepEqual(peer.commands.find(c => c.method === 'browsingContext.captureScreenshot').params, { context: page.context });
   assert.equal(sessionCalls[0].match, 'swagbucks');
@@ -126,7 +127,7 @@ await test('vision captures native BiDi screenshot and sends exact PNG bytes wit
 await test('vision returns null and does not call model for empty screenshots', async t => {
   const { peer, api, requests } = await fixture(t, 'vision_grounder');
   peer.screenshot = '';
-  assert.equal(await api.captureAndGround(port, { instruction: 'Next', host: 'offline.test', port: 8088 }), null);
+  assert.equal(await api.captureAndGround(port, { approvedFixture:true, instruction: 'Next', host: '127.0.0.1', port: 8088 }), null);
   assert.ok(peer.commands.some(c => c.method === 'browsingContext.captureScreenshot'));
   assert.equal(requests.length, 0);
 });
@@ -134,7 +135,7 @@ await test('vision returns null and does not call model for empty screenshots', 
 await test('vision returns null on BiDi screenshot failure', async t => {
   const { peer, api, requests } = await fixture(t, 'vision_grounder');
   peer.screenshotError = 'offline screenshot failed';
-  assert.equal(await api.captureAndGround(port, { instruction: 'Next', host: 'offline.test', port: 8088 }), null);
+  assert.equal(await api.captureAndGround(port, { approvedFixture:true, instruction: 'Next', host: '127.0.0.1', port: 8088 }), null);
   assert.ok(peer.commands.some(c => c.method === 'browsingContext.captureScreenshot'));
   assert.equal(requests.length, 0);
 });

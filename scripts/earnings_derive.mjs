@@ -48,8 +48,22 @@ export function deriveEvents(entries) {
   if (!Array.isArray(entries)) return [];
 
   const groups = new Map();
+  const verifiedDays = new Map();
+  const seen = new Set();
+  const events = [];
   for (const e of entries) {
     if (!e || e.account == null) continue;
+    if (e.version === 2) {
+      if (!e.verified || seen.has(e.event_id)) continue;
+      seen.add(e.event_id);
+      const key = JSON.stringify([e.account, e.date]);
+      const last = verifiedDays.get(key);
+      if (!last || last.ts < e.ts) verifiedDays.set(key, e);
+      if (e.withdrawal_usd > 0) events.push({ts:e.ts, account:e.account, kind:"withdraw",
+        usd:e.withdrawal_usd, category:"confirmed"});
+      continue;
+    }
+    if (e.note === "daily_sync") continue;
     const bal = Number(e.balance_usd);
     if (!Number.isFinite(bal)) continue;
     let g = groups.get(e.account);
@@ -57,7 +71,12 @@ export function deriveEvents(entries) {
     g.push({ ts: e.ts, balance_usd: bal });
   }
 
-  const events = [];
+  // Each verified day carries its own opening and reconciled gross earnings.
+  // Do not infer a payout from an overnight change or an unresolved drop.
+  for (const row of verifiedDays.values()) {
+    if (!row.review_required && row.earned_today_usd > 0)
+      events.push({ts:row.ts, date:row.date, account:row.account, kind:"earn", usd:row.earned_today_usd});
+  }
   for (const [account, rows] of groups) {
     // ISO-8601 UTC timestamps sort lexicographically == chronologically.
     rows.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
@@ -85,7 +104,7 @@ function utcDate(ts) {
 }
 
 /**
- * Sum EARN events per UTC calendar day. Withdrawals are redemptions (they lower
+ * Sum by recorded accounting day, retaining UTC for historical events. Withdrawals are redemptions (they lower
  * the balance) and never count as earnings. Returns one row per active day,
  * ascending: [{date:"YYYY-MM-DD", amount_earned_usd:<n>}]. Days with no earn
  * activity are omitted (the graph carries forward across gaps).
@@ -97,7 +116,7 @@ export function dailyEarnings(events) {
     if (!e || e.kind !== "earn") continue;
     const usd = Number(e.usd);
     if (!Number.isFinite(usd) || usd <= 0) continue;
-    const date = utcDate(e.ts);
+    const date = e.date ?? utcDate(e.ts);
     if (!date) continue;
     byDate.set(date, round2((byDate.get(date) || 0) + usd));
   }

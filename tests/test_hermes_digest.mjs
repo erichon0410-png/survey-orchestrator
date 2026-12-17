@@ -17,14 +17,14 @@ function check(name, fn) {
 check("maps ports to correct discord channels and platforms", () => {
   assert.equal(PORT_TO_CHANNEL[3013], "discord:#agent-3013");
   assert.equal(PORT_TO_CHANNEL[3014], "discord:#agent-3014");
-  assert.equal(PORT_TO_CHANNEL[3015], "discord:#agent-3015");
-  assert.equal(PORT_TO_CHANNEL[3016], "discord:#agent-3016");
-  assert.equal(PORT_TO_CHANNEL[3017], "discord:#agent-3017");
+  assert.equal(PORT_TO_CHANNEL[3015], undefined);
+  assert.equal(PORT_TO_CHANNEL[3016], undefined);
+  assert.equal(PORT_TO_CHANNEL[3017], undefined);
   assert.equal(PORT_TO_PLATFORM[3013], "SurveyJunkie");
   assert.equal(PORT_TO_PLATFORM[3014], "Swagbucks");
-  assert.equal(PORT_TO_PLATFORM[3015], "SurveyJunkie");
-  assert.equal(PORT_TO_PLATFORM[3016], "SurveyJunkie");
-  assert.equal(PORT_TO_PLATFORM[3017], "Swagbucks (2)");
+  assert.equal(PORT_TO_PLATFORM[3015], undefined);
+  assert.equal(PORT_TO_PLATFORM[3016], undefined);
+  assert.equal(PORT_TO_PLATFORM[3017], undefined);
 });
 
 // 2. Digest generation with simulated events
@@ -91,7 +91,7 @@ check("handles screenouts, errors, unknown ports and empty events", () => {
   const mixedEvents = [
     { port: 9999, event: "acting", message: "unknown port event" },
     { port: 3014, event: "screened_out", detail: { title: "Beverage Consumer screener" } },
-    { port: 3015, event: "error", detail: { symptom: "Cloudflare Turnstile captcha loop" } }
+    { port: 3013, event: "error", detail: { symptom: "Cloudflare Turnstile captcha loop" } }
   ];
 
   const mixedDigest = generateFleetDigests(mixedEvents, { windowMinutes: 5 });
@@ -100,10 +100,10 @@ check("handles screenouts, errors, unknown ports and empty events", () => {
   assert.ok(d3014.markdown.includes("Screenouts / Disqualifications"));
   assert.ok(d3014.markdown.includes("1"));
 
-  const d3015 = mixedDigest.perPort.get(3015);
-  assert.equal(d3015.hasActivity, true);
-  assert.ok(d3015.markdown.includes("Blockers / Tech Issues"));
-  assert.ok(d3015.markdown.includes("Cloudflare Turnstile captcha loop"));
+  const blocked = mixedDigest.perPort.get(3013);
+  assert.equal(blocked.hasActivity, true);
+  assert.ok(blocked.markdown.includes("Blockers / Tech Issues"));
+  assert.ok(blocked.markdown.includes("Cloudflare Turnstile captcha loop"));
   assert.ok(mixedDigest.rollup.markdown.includes("⚠️ Blocker"));
 });
 

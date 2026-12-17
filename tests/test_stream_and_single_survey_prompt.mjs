@@ -1,3 +1,4 @@
+import { logs as isolatedLogs } from "./lib/isolated_data.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -46,7 +47,7 @@ assert.ok(promptContent.includes("ALWAYS use `await mouseClick"), "Mouse click r
 assert.ok(patchContent.includes("TERMINAL SCREENOUTS & COMPLETION ONLY (ZERO SELF-EXIT)"), "Zero self-exit rule must be preserved in patch");
 
 // Requirement d: setupCodexStreams detects ACTION: lines and immediately flushes and publishes agent_action
-const tmpDir = path.resolve("logs", `_test_stream_${Date.now()}`);
+const tmpDir = path.resolve(isolatedLogs, `_test_stream_${Date.now()}`);
 fs.mkdirSync(tmpDir, { recursive: true });
 const stdoutLog = path.join(tmpDir, "agent_3013.log");
 const stderrLog = path.join(tmpDir, "agent_3013.stderr.log");
@@ -93,7 +94,11 @@ try {
   assert.equal(actionEvents[0].port, 3013);
   assert.ok(actionEvents[1].message.includes("AGENT_ACTION: answer | TARGET: @e5"));
 
+  child.stderr.emit("data", Buffer.from("error: Bearer sample-"));
+  child.stderr.emit("data", Buffer.from("token user@example.invalid\n"));
   streams.close();
+  assert.equal(fs.readFileSync(stderrLog, "utf8"), "error: Bearer [redacted] [email]\n");
+  assert.doesNotMatch(JSON.stringify(published), /sample-token|user@example/);
   console.log("PASS test_stream_and_single_survey_prompt");
 } finally {
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}

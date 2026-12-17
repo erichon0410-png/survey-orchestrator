@@ -9,7 +9,8 @@ try {
   WebSocket = (await import(path.join(os.homedir(), ".dsh", "profiles", "web", "node_modules", "ws", "index.js"))).default;
 }
 
-const port = process.argv[2] || "3016";
+const port = process.argv[2] || "3013";
+if (!["3013", "3014"].includes(port)) throw new Error("Inactive port");
 
 async function probe() {
   try {

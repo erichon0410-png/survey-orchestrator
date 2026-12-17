@@ -13,8 +13,6 @@ services:
       - "127.0.0.1:3013:3000"
       - "127.0.0.1:5903:5900"
     environment:
-      - PUID=1000
-      - PGID=1000
       - TZ=America/New_York
       - TITLE=Gmail 03
       - START_DOCKER=true
@@ -42,8 +40,6 @@ services:
       - "127.0.0.1:3014:3000"
       - "127.0.0.1:5904:5900"
     environment:
-      - PUID=1000
-      - PGID=1000
       - TZ=America/New_York
       - TITLE=Gmail 04
       - START_DOCKER=true

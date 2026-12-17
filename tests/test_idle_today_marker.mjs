@@ -1,3 +1,4 @@
+import "./lib/isolated_data.mjs";
 // Regression test for idle-today marker feature:
 // When an agent exhausts its nudge budget due to no surveys available,
 // it should write an idle_today marker and exit with code 4. The supervisor

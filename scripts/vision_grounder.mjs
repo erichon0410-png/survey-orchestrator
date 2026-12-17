@@ -13,8 +13,9 @@ const VISION_TIMEOUT_MS = parseInt(process.env.VISION_TIMEOUT_MS || "60000", 10)
  * Check if the vision server is healthy.
  */
 export async function isVisionServerHealthy(host = VISION_HOST, port = VISION_PORT, timeoutMs = 2000) {
+  if (host!=="127.0.0.1" || !Number.isInteger(port)) return false;
   try {
-    const res = await fetch(`http://${host}:${port}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(`http://${host}:${port}/health`, { redirect:"error", signal: AbortSignal.timeout(timeoutMs) });
     return res.ok;
   } catch {
     return false;
@@ -65,12 +66,13 @@ export function groundFromDom(harvested, viewport, instruction = "") {
 /**
  * Send a screenshot + instruction to Vocaela; retain DOM grounding on any failure.
  */
-export async function vocaelaGround({ screenshot, instruction = "Find the next survey question to answer, or the continue/next button to submit.", harvested, viewport, host = VISION_HOST, port = VISION_PORT, timeoutMs = VISION_TIMEOUT_MS }) {
+export async function vocaelaGround({ approvedFixture=false, screenshot, instruction = "Find the next survey question to answer, or the continue/next button to submit.", harvested, viewport, host = VISION_HOST, port = VISION_PORT, timeoutMs = VISION_TIMEOUT_MS }) {
   const fallback = () => {
     const result = groundFromDom(harvested, viewport, instruction);
     if (result) console.error('[vision] Using harvested DOM coordinates');
     return result;
   };
+  if (!approvedFixture || host!=="127.0.0.1" || !Number.isInteger(port)) return fallback();
   if (!screenshot?.length) return fallback();
   const startedAt = Date.now();
   if (!await isVisionServerHealthy(host, port, Math.min(2000, timeoutMs))) {
@@ -104,6 +106,7 @@ export async function vocaelaGround({ screenshot, instruction = "Find the next s
 
   try {
     const res = await fetch(`http://${host}:${port}/v1/chat/completions`, {
+      redirect:"error",
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

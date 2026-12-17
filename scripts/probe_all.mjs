@@ -1,4 +1,4 @@
-for (let p of [3013, 3014, 3015, 3016, 3017]) {
+for (let p of [3013, 3014]) {
   try {
     let res = await fetch(`http://127.0.0.1:${p}/cdp/json/version`);
     let ver = await res.json();

@@ -20,8 +20,8 @@ location:
   zip: "43065"
   county: "Franklin / Delaware"
 emails:
-  swagbucks: "erichong0410@gmail.com"
-  surveyjunkie: "nupkill64@gmail.com"
+  swagbucks: "account@example.invalid"
+  surveyjunkie: "account@example.invalid"
 marital_status: Married
 homeownership: Homeowner (single-family home)
 children:
@@ -39,6 +39,10 @@ politics:
 languages:
   - English (very fluent)
   - Chinese/Mandarin (spoken at home)
+pets:
+  - Bird
+  - Cat
+  - Dog
 interests:
   - Reading
   - Watching TV

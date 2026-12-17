@@ -1,20 +1,20 @@
 // scripts/dashboard_launcher.mjs — Autonomous Dashboard Survey Launcher
 import path from "node:path";
 import { stealthClick } from "./stealth_mouse.mjs";
-import { isWrongPortal, enforcePlatformLock, PORT_ALLOWED_HOST, HOST_DASHBOARD_URL } from "./platform_lock.mjs";
+import { PORT_ALLOWED_HOST, HOST_DASHBOARD_URL } from "./platform_lock.mjs";
 import { getPersistentBidi } from "./system1_runner.mjs";
 
 import { isDashboardPage } from "./survey_page_state.mjs";
 export { isDashboardPage };
 
-let lastRefreshClickTs = 0;
-let lastSortTabClickTs = 0;
+const throttles = new Map();
 
-export function findDashboardAction(controls = []) {
+export function findDashboardAction(controls = [], {refresh_cta=0,sort_tab=0,cardClassRegex=null}={}, now=Date.now()) {
   if (!Array.isArray(controls) || controls.length === 0) return null;
 
   // 1. Active Modal Start Buttons (Highest Priority when survey launch modal is open)
   const startModalBtn = controls.find((c) => {
+    if (c.disabled || c.obscured) return false;
     const lbl = String(c.label || c.text || "").trim();
     return /^(start survey|take survey|try this survey|start|take this survey|start next survey)$/i.test(lbl) ||
            /start-survey-cta/i.test(c.className || "");
@@ -29,6 +29,7 @@ export function findDashboardAction(controls = []) {
 
   // 2. Active Modal Dismiss / Close Buttons (Only when NO start button exists, e.g. feedback dialogs)
   const modalCloseBtn = controls.find((c) => {
+    if (c.disabled || c.obscured) return false;
     const lbl = String(c.label || c.text || "").trim();
     const cls = String(c.className || "");
     return (
@@ -45,14 +46,18 @@ export function findDashboardAction(controls = []) {
     };
   }
 
-  // 2. Survey Cards (Priority: launch available survey)
+  // 2. Survey Cards (Priority: launch available survey). cardClassRegex lets an
+  // external dashboard declare its own card selector instead of Swagbucks/SurveyJunkie classes.
   const surveyCards = controls.filter((c) => {
     const cls = String(c.className || "");
+    const sel = String(c.selector || "");
     const lbl = String(c.label || c.text || "").trim();
-    const isCard = /card_card|survey-card|surveyCard|survey-item/i.test(cls);
+    const isCard = cardClassRegex instanceof RegExp
+      ? (cardClassRegex.test(cls) || cardClassRegex.test(sel))
+      : /card_card|survey-card|surveyCard|survey-item/i.test(cls);
     if (!isCard && c.y !== undefined && c.y < 70) return false;
-    if (/header|nav|toggler|tertiary|bonus|disabled|card_disabled/i.test(cls)) return false;
-    if (c.disabled || /disabled/i.test(String(c.ariaDisabled || ""))) return false;
+    if (/header|nav|toggler|bonus|disabled|card_disabled/i.test(cls) || (!c.surveyCardLink && /tertiary/i.test(cls))) return false;
+    if (c.disabled || c.obscured || /disabled/i.test(String(c.ariaDisabled || ""))) return false;
     if (/& get|\bearn\b.*&|daily goal|survey bonus/i.test(lbl)) return false;
 
     // NEVER click profile update cards
@@ -66,7 +71,7 @@ export function findDashboardAction(controls = []) {
     const sbMatch = lbl.match(/(\d+)\s*(?:sb|pts)/i);
     const mins = minMatch ? parseInt(minMatch[1], 10) : 0;
     const sb = sbMatch ? parseInt(sbMatch[1], 10) : 0;
-    if (mins <= 2 && sb <= 10) return false;
+    if (minMatch && sbMatch && mins <= 2 && sb <= 10) return false;
 
     return true;
   });
@@ -109,8 +114,7 @@ export function findDashboardAction(controls = []) {
     return /check for new surveys|refresh surveys|^refresh$/i.test(lbl) ||
            /refresh-surveys-cta|refreshCallToAction/i.test(cls);
   });
-  if (refreshCta && (Date.now() - lastRefreshClickTs >= 30000)) {
-    lastRefreshClickTs = Date.now();
+  if (refreshCta && (now - refresh_cta >= 30000)) {
     return {
       type: "refresh_cta",
       target: refreshCta,
@@ -126,8 +130,7 @@ export function findDashboardAction(controls = []) {
     return /sorting-bar_cta/i.test(cls) && !/sorting-bar_active/i.test(cls) &&
            /^(most sb|max sb\/min|short surveys)$/i.test(lbl);
   });
-  if (inactiveSortTab && (Date.now() - lastSortTabClickTs >= 20000)) {
-    lastSortTabClickTs = Date.now();
+  if (inactiveSortTab && (now - sort_tab >= 20000)) {
     return {
       type: "sort_tab",
       target: inactiveSortTab,
@@ -138,21 +141,17 @@ export function findDashboardAction(controls = []) {
   return null;
 }
 
-import { withBidiClient, closeBidiTab, isPageContext, createBidiSend } from "./cdp_readonly.mjs";
+import { closeBidiTab, isPageContext } from "./cdp_readonly.mjs";
 
 export async function autoLaunchDashboardSurvey(port, options = {}) {
-  const host = options.host || "127.0.0.1";
   try {
     const bidi = options.bidi || (await getPersistentBidi(port, options));
-      const lock = await enforcePlatformLock(port, { ...options, host, bidi });
-      // If platform lock recovered (was on wrong/blank page), fall through to navigate to dashboard
-
       // If the browser is on a blank page (new session), navigate to the platform dashboard
       const allTargets = (await bidi.targets()).filter(t => isPageContext(t));
       const hasContent = allTargets.some(t => t.url && /^https?:/i.test(t.url) && !t.url.startsWith("about:"));
       if (!hasContent && allTargets.length > 0) {
         const allowedHost = PORT_ALLOWED_HOST[port];
-        const dashUrl = HOST_DASHBOARD_URL[allowedHost] || "https://www.swagbucks.com/surveys";
+        const dashUrl = HOST_DASHBOARD_URL[allowedHost];
         await bidi.navigate(dashUrl, allTargets[0].context);
         // Give the page time to load
         await new Promise(r => setTimeout(r, 5000));
@@ -166,20 +165,20 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
           try {
             const parsed = new URL(sbTarget.url);
             if (!parsed.pathname.includes("/surveys")) {
-              await bidi.navigate("https://www.swagbucks.com/surveys", sbTarget.context);
+              await bidi.navigate(HOST_DASHBOARD_URL[PORT_ALLOWED_HOST[3014]], sbTarget.context);
               await new Promise(r => setTimeout(r, 4000));
             }
           } catch {}
         }
       }
 
-      let dashboardTargets = (await bidi.targets()).filter(t => isPageContext(t) && isDashboardPage(t) && !isWrongPortal(port, t.url));
+      let dashboardTargets = (await bidi.targets()).filter(t => isPageContext(t) && isDashboardPage(t));
       if (dashboardTargets.length === 0 && allTargets.length > 0) {
         const allowedHost = PORT_ALLOWED_HOST[port];
-        const dashUrl = HOST_DASHBOARD_URL[allowedHost] || "https://www.swagbucks.com/surveys";
+        const dashUrl = HOST_DASHBOARD_URL[allowedHost];
         await bidi.navigate(dashUrl, allTargets[0].context);
         await new Promise(r => setTimeout(r, 4000));
-        dashboardTargets = (await bidi.targets()).filter(t => isPageContext(t) && isDashboardPage(t) && !isWrongPortal(port, t.url));
+        dashboardTargets = (await bidi.targets()).filter(t => isPageContext(t) && isDashboardPage(t));
       }
       if (dashboardTargets.length === 0) return { launched: false, reason: "not_on_dashboard" };
 
@@ -189,7 +188,7 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
 
       // Prune stale duplicate dashboard tabs
       for (const dt of dashboardTargets) {
-        if (dt.context !== dashboardTarget.context) {
+        if (dt.context !== dashboardTarget.context && new URL(dt.url).origin === new URL(dashboardTarget.url).origin) {
           try { await closeBidiTab(bidi, dt.context); }
           catch (error) { if (!/no such context/i.test(String(error?.message || error))) throw error; }
         }
@@ -215,7 +214,7 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
             };
           });
         })()`, dashboardTarget.context);
-      const action = findDashboardAction(controls);
+      const action = findDashboardAction(controls,throttles.get(port));
       console.log(`[dashboard_launcher] Action selected: ${action?.type} ("${action?.label}"), total controls: ${controls.length}`);
       const cardCandidates = controls.filter(c => /card|survey/i.test(c.className || ""));
       if (cardCandidates.length > 0) {
@@ -240,7 +239,6 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
           }
           if (el) {
             el.scrollIntoView({ behavior: 'instant', block: 'center' });
-            try { el.click(); } catch {}
             const r = el.getBoundingClientRect();
             return {
               x: Math.round(r.left + r.width / 2),
@@ -260,7 +258,9 @@ export async function autoLaunchDashboardSurvey(port, options = {}) {
       }
 
       const clickFn = options.stealthClick || stealthClick;
-      await clickFn(createBidiSend(bidi, dashboardTarget.context), action.target, { isIframe: false });
+      await clickFn(bidi, action.target, { context:dashboardTarget.context, isIframe:false });
+      if (["sort_tab","refresh_cta"].includes(action.type))
+        throttles.set(port,{...throttles.get(port),[action.type]:Date.now()});
 
       return {
         launched: true,

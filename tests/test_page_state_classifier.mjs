@@ -113,3 +113,99 @@ describe("page_state_classifier", () => {
     assert.strictEqual(state.category, "screenout_disqualification");
   });
 });
+
+for (const [bodyText,category] of [
+  ["Verify you are human. Survey complete","challenge"],
+  ["Sign in to continue","authentication_required"],
+  ["We are sorry, unfortunately","interstitial"],
+  ["You did not qualify. Survey complete","screenout_disqualification"],
+  ["This field is required","validation_error"],
+  ["Your responses have been recorded","survey_complete"],
+  ["No surveys available","dashboard_empty"],
+]) it(bodyText,()=>{
+  const result=classifyPageState({nextButton:{}},{url:category==="dashboard_empty"?"https://app.surveyjunkie.com/":"https://fixture.invalid/",bodyText});
+  assert.equal(result.category,category);
+  assert.equal(!!result.stop,category!=="interstitial");
+});
+
+it("classifies portal dashboard with launch links and sidebar pro-tip/radios as dashboard_return", () => {
+  const result = classifyPageState({
+    controls: [
+      { role: "button", label: "Start survey", isSubmitOrNext: true },
+      { role: "radio", label: "Points" },
+      { role: "radio", label: "USD" },
+    ],
+    questionGroups: [{ questionGroupId: "g1", semanticType: "single_choice", isVisible: true }],
+    diagnostics: { nativeFieldCount: 2 },
+  }, {
+    url: "https://app.surveyjunkie.com/",
+    title: "Survey Junkie",
+    bodyText: "Good evening\nStart survey\nPro-tip\nReduce the chances of getting disqualified by making sure your profile information is up to date.",
+  });
+  assert.strictEqual(result.category, "dashboard_return");
+});
+
+it("prioritizes visible qualification questions over background dashboard cards", () => {
+  const state = classifyPageState({
+    activeDialogs: [{ text: "Choose one" }],
+    controls: [{ role: "button", label: "Start survey" }],
+    questionGroups: [{ semanticType: "single", options: [{ inDialog: true }, { inDialog: true }] }],
+  }, { url: "https://app.surveyjunkie.com/", bodyText: "Pro-tip: avoid getting disqualified. Choose one" });
+  assert.equal(state.category, "active_questionnaire");
+});
+
+it("keeps a same-page qualification handoff distinct from a new dashboard offer", () => {
+  const meta = { url: "https://app.surveyjunkie.com/", bodyText: "Good news! You qualified to enter the survey." };
+  const harvest = {
+    activeDialogs: [{ text: meta.bodyText }],
+    controls: [{ role: "button", inDialog: true, label: "Start Survey", isSubmitOrNext: true },
+      { role: "button", label: "Start survey" }],
+  };
+  assert.equal(classifyPageState(harvest, meta).category, "dashboard_return");
+  assert.equal(classifyPageState(harvest, { ...meta, afterDialogQuestion: true }).category, "interstitial");
+  assert.equal(classifyPageState({ ...harvest, activeDialogs: [{ text: "You do not qualify" }] },
+    { ...meta, afterDialogQuestion: true }).category, "screenout_disqualification");
+});
+
+it("leaves unfamiliar interactions open to interpretation even with a forward button", () => {
+  const nextButton = { role: "button", isSubmitOrNext: true };
+  const custom = { role: "button", adaptive: true };
+  const harvest = { nextButton, controls: [custom, nextButton] };
+  assert.equal(classifyPageState(harvest).category, "unknown");
+  assert.equal(classifyPageState(harvest, {bodyText:"Your responses have been recorded"}).category, "survey_complete");
+  assert.equal(classifyPageState({...harvest, controls:[nextButton]}).category, "interstitial");
+});
+
+it("classifies quality-requirements callback and portal apology dialogs as screenout without regressing interstitials or portal footer", () => {
+  assert.equal(
+    classifyPageState(
+      {
+        controls: [{ role: "button", label: "Try This Survey", inDialog: true }, { role: "button", label: "50 SB" }],
+        activeDialogs: [{ role: "dialog", text: "We're sorry that survey didn't work out. Top match for you: 137 SB / 41 Minutes / Try This Survey" }],
+      },
+      { url: "https://www.swagbucks.com/surveys?m=1&ls=7&s=1876561", bodyText: "Available Surveys\n50 SB\nTry This Survey" },
+    ).category,
+    "screenout_disqualification",
+  );
+  assert.equal(
+    classifyPageState(
+      { controls: [] },
+      { url: "https://app.surveyjunkie.com/callback/survey?survey-status=9", bodyText: "Sorry, you didn't meet the survey's quality requirements." },
+    ).category,
+    "screenout_disqualification",
+  );
+  assert.equal(
+    classifyPageState(
+      { nextButton: { role: "button", label: "Continue", isSubmitOrNext: true }, controls: [{ role: "button", label: "Continue", isSubmitOrNext: true }] },
+      { url: "https://partner.example/start", bodyText: "We are sorry, unfortunately there will not be enough questions today. Click Continue." },
+    ).category,
+    "interstitial",
+  );
+  assert.equal(
+    classifyPageState(
+      { controls: [{ role: "button", label: "Start Survey" }] },
+      { url: "https://app.surveyjunkie.com/surveys", bodyText: "Start Survey\nReduce the chances of getting disqualified." },
+    ).category,
+    "dashboard_return",
+  );
+});

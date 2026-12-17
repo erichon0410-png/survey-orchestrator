@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { stealthClick, stealthMove, injectVirtualCursor } from "../scripts/stealth_mouse.mjs";
 
-console.log("[test] 1. injectVirtualCursor calls Page.addScriptToEvaluateOnNewDocument and Runtime.evaluate");
+console.log("[test] 1. injectVirtualCursor is inert");
 {
   const sentMethods = [];
   const fakeSend = async (method, params) => {
@@ -10,15 +10,7 @@ console.log("[test] 1. injectVirtualCursor calls Page.addScriptToEvaluateOnNewDo
   };
 
   await injectVirtualCursor(fakeSend);
-  const addScriptCall = sentMethods.find(m => m.method === "Page.addScriptToEvaluateOnNewDocument");
-  const evalCall = sentMethods.find(m => m.method === "Runtime.evaluate");
-
-  assert.ok(addScriptCall, "must call Page.addScriptToEvaluateOnNewDocument");
-  assert.ok(evalCall, "must call Runtime.evaluate for immediate injection");
-  assert.ok(addScriptCall.params.source.includes("codex-virtual-cursor"), "script includes virtual cursor");
-  assert.ok(addScriptCall.params.source.includes("navigator, 'webdriver'"), "script overrides navigator.webdriver");
-  assert.ok(evalCall.params.expression.includes("codex-virtual-cursor"), "eval script includes virtual cursor");
-
+  assert.deepEqual(sentMethods,[]);
   // Error resilience test
   const throwingSend = async () => { throw new Error("CDP disconnected"); };
   await assert.doesNotReject(async () => {

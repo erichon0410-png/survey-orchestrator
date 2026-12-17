@@ -1,3 +1,4 @@
+import "./lib/isolated_data.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -10,8 +11,8 @@ const skillText = fs.readFileSync(skillPath, "utf8");
 // YAML frontmatter check
 assert.match(skillText, /^---\s*[\r\n]+[\s\S]*?name:\s*survey-fleet-agent[\s\S]*?---/, "Must have valid YAML frontmatter with name: survey-fleet-agent");
 
-// Discord channels: #agent-3013 through #agent-3017 and #survey-reports
-for (let port = 3013; port <= 3017; port++) {
+// Discord channels: #agent-3013 and #agent-3014 and #survey-reports
+for (let port = 3013; port <= 3014; port++) {
   assert.ok(skillText.includes(`#agent-${port}`), `SKILL.md must reference #agent-${port}`);
 }
 assert.ok(skillText.includes("#survey-reports"), "SKILL.md must reference #survey-reports");
@@ -19,9 +20,6 @@ assert.ok(skillText.includes("#survey-reports"), "SKILL.md must reference #surve
 // Platform mappings
 assert.ok(skillText.includes("3013") && skillText.includes("SurveyJunkie"), "Must map 3013 to SurveyJunkie");
 assert.ok(skillText.includes("3014") && skillText.includes("Swagbucks"), "Must map 3014 to Swagbucks");
-assert.ok(skillText.includes("3015") && skillText.includes("SurveyJunkie"), "Must map 3015 to SurveyJunkie");
-assert.ok(skillText.includes("3016") && skillText.includes("SurveyJunkie"), "Must map 3016 to SurveyJunkie");
-assert.ok(skillText.includes("3017") && (skillText.includes("Swagbucks 2") || skillText.includes("Swagbucks (2)")), "Must map 3017 to Swagbucks 2");
 
 // 2. Verify agent_control.mjs CLI behavior via child_process
 const scriptPath = "skills/survey-fleet-agent/scripts/agent_control.mjs";
@@ -33,8 +31,10 @@ assert.equal(noArgs.status, 2, `Expected exit 2 on missing args, got ${noArgs.st
 const missingPort = spawnSync("node", [scriptPath, "status"], { encoding: "utf8" });
 assert.equal(missingPort.status, 2, `Expected exit 2 on missing port, got ${missingPort.status}`);
 
+for (const port of ["3015","3016","3017"]) assert.equal(spawnSync("node", [scriptPath, "status", port, "--offline"]).status, 2);
+
 // status 3013
-const statusRun = spawnSync("node", [scriptPath, "status", "3013"], { encoding: "utf8" });
+const statusRun = spawnSync("node", [scriptPath, "status", "3013", "--offline"], { encoding: "utf8" });
 assert.equal(statusRun.status, 0, `agent_control status failed: ${statusRun.stderr}`);
 const statusJson = JSON.parse(statusRun.stdout.trim());
 assert.equal(statusJson.ok, true);

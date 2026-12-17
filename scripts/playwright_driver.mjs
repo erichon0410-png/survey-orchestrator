@@ -33,7 +33,7 @@ const MAX_NUDGES = Number.isFinite(args.maxNudges) && args.maxNudges > 0
   ? Math.floor(args.maxNudges)
   : (Number.isFinite(Number(process.env.SURVEY_MAX_NUDGES)) ? Number(process.env.SURVEY_MAX_NUDGES) : 3);
 
-if (!PORT) {
+if (![3013, 3014].includes(PORT)) {
   console.error("Usage: playwright_driver.mjs --port <port> [--marker <marker>]");
   process.exit(1);
 }
@@ -42,9 +42,6 @@ if (!PORT) {
 const PORT_TO_PLATFORM = {
   3013: "opinionoutpost",
   3014: "swagbucks",
-  3015: "eureka",
-  3016: "surveyjunkie",
-  3017: "swagbucks"
 };
 
 const PLATFORM_URLS = {

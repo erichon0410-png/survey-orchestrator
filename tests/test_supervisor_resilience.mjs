@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import "./lib/isolated_data.mjs";
+import { recordBalance } from "../scripts/earnings_sync.mjs";
 import assert from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
@@ -148,8 +150,11 @@ console.log("\n[Test 3] Supervisor standby on terminal fleet...");
 
   try {
     targetPorts.clear();
-    targetPorts.add(3013);
-    targetPorts.add(3014);
+    const now = Date.now();
+    for (const port of [3013,3014]) {
+      recordBalance({port,raw:100,verified:true}, {now:now-1});
+      recordBalance({port,raw:600,verified:true}, {now});
+    }
 
     await tick({ standbyDelayMs: 10, now: Date.now() });
 

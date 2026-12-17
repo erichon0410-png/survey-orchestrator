@@ -1,3 +1,5 @@
+> **Current work** — See the [fleet runbook](docs/RUNBOOK_DOCKER_FLEET.md) for native execution, inspection and explicit simulations. The [native agent handoff](docs/native-mode-handoff.md) documents earlier experiments. The notes below are historical.
+
 # Vision-Assisted Forms — Handoff
 
 **Branch:** `feature/vision-assisted-forms`

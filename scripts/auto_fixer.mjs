@@ -23,12 +23,14 @@
 //   - writes go ONLY to reports/ (marker) and logs/ (JSON-line log). Core source
 //     files (scripts/, config/, *.mjs, *.sh, *.yaml) are NEVER written by this module.
 //
-// All probes are injectable; defaults wire the orchestrator plugin + docker CLI.
+// All probes are injectable; the standalone CLI uses the local fleet registry.
 
+import { redact } from "./redact.mjs";
+import { dataPaths } from "./data_paths.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { execSync } from "node:child_process";
+import { execSync, execFileSync } from "node:child_process";
 import { withBidiSession } from "./system1_runner.mjs";
 import { checkWebDriverStatus } from "./cdp_readonly.mjs";
 import { decodeRemoteValue } from "./bidi_control.mjs";
@@ -301,10 +303,10 @@ function iso(ms) {
 }
 
 export function createAutoFixer(opts) {
-  const fleet = Array.isArray(opts.fleet) ? opts.fleet : [];
-  const root = opts.root;
-  const inboxDir = opts.inboxDir || path.join(root, "reports", "inbox");
-  const logFile = opts.logFile || path.join(root, "logs", "autofix.log");
+  const fleet = Array.isArray(opts.fleet) ? opts.fleet.filter(item => [3013, 3014].includes(item.port)) : [];
+  const paths = dataPaths(opts.root);
+  const inboxDir = opts.inboxDir || path.join(paths.reports, "inbox");
+  const logFile = opts.logFile || path.join(paths.logs, "autofix.log");
   const now = typeof opts.now === "function" ? opts.now : () => Date.now();
   const sleep = typeof opts.sleep === "function" ? opts.sleep : (ms) => new Promise((r) => setTimeout(r, ms));
   const maxAttempts = Number(opts.maxAttempts) > 0 ? Number(opts.maxAttempts) : DEFAULT_MAX_ATTEMPTS;
@@ -330,7 +332,9 @@ export function createAutoFixer(opts) {
     hasTargetMarker: () => false,
     startContainer: async (container) => {
       try {
-        execSync(`docker start ${container}`, { timeout: 30_000 });
+        if (!["SurveyCompleter-gmail-03", "SurveyCompleter-gmail-04"].includes(container))
+          return { ok: false, error: "Inactive container" };
+        execFileSync("docker", ["start", container], { timeout: 30_000 });
         return { ok: true };
       } catch (e) {
         return { ok: false, error: String(e && e.message || e) };
@@ -345,7 +349,7 @@ export function createAutoFixer(opts) {
   function logLine(obj) {
     try {
       fs.mkdirSync(path.dirname(logFile), { recursive: true });
-      fs.appendFileSync(logFile, JSON.stringify({ ts: iso(now()), ...obj }) + "\n");
+      fs.appendFileSync(logFile, redact(JSON.stringify({ ts: iso(now()), ...obj })) + "\n");
     } catch {}
   }
 
@@ -412,6 +416,8 @@ export function createAutoFixer(opts) {
 
   // Detection: first failing layer wins.
   async function assessPort(item) {
+    if (!fleet.some(f => f.port === item.port && f.container === item.container))
+      throw new Error("Inactive or unregistered fleet item");
     let running = false;
     try {
       running = await probes.isContainerRunning(item.container);
@@ -500,6 +506,7 @@ export function createAutoFixer(opts) {
     psLinesCache = Array.isArray(psLines) ? psLines : [];
     const out = { healthy: [], repaired: [], failed: [], cooldown: [] };
     for (const item of [...fleet].sort((a, b) => a.port - b.port)) {
+      if (opts.blocked?.(item.port)) continue; // Supervisor owns cooldown expiry.
       // Reconcile fail-closed state before touching the port.
       const marker = readMarker(item.port);
       if (marker) {
@@ -524,36 +531,6 @@ export function createAutoFixer(opts) {
         if (res.state === "healthy") out.healthy.push(item.port);
         else out.repaired.push(item.port);
 
-        // For active ports that are alive, detect and dismiss stall modals / prescreener continue buttons
-        let alive = false;
-        try {
-          alive = probes.isPortAlive(item.port, psLinesCache);
-        } catch {}
-        if (alive && !targetReached(item)) {
-          try {
-            const unstuckFn = opts.detectAndDismissStallModals || probes.detectAndDismissStallModals || detectAndDismissStallModals;
-            const evalFn = opts.cdpEvaluate || probes.cdpEvaluate;
-            const modalRes = await unstuckFn(item.port, { cdpEvaluate: evalFn });
-            if (modalRes && modalRes.detected) {
-              logLine({
-                port: item.port,
-                container: item.container,
-                event: "autofix_modal_unstuck",
-                type: modalRes.type,
-                actionTaken: modalRes.actionTaken,
-              });
-              if (!out.unstuck) out.unstuck = [];
-              out.unstuck.push({ port: item.port, ...modalRes });
-            }
-          } catch (e) {
-            logLine({
-              port: item.port,
-              container: item.container,
-              event: "autofix_modal_unstuck_error",
-              error: String(e && e.message || e),
-            });
-          }
-        }
       } else {
         out.failed.push(item.port);
       }
@@ -566,24 +543,27 @@ export function createAutoFixer(opts) {
 
 // --- standalone CLI: one repair pass over the whole fleet --------------------
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (isMain && (await import("./native_harness.mjs")).selectedHarness()==="native") {
+  console.error("Repair is unavailable for isolated fixtures.");
+  process.exitCode=2;
+} else if (isMain) {
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const ROOT = process.env.SURVEY_ROOT || path.resolve(__dirname, "..");
-  const ORCH_PATH = process.env.DSH_ORCHESTRATOR || path.join(
-    (await import("node:os")).homedir(), ".dsh", "plugins", "dsh-survey-orchestrator", "lib", "orchestrator.js"
-  );
-  const { FLEET, isContainerRunning, deployAgent } = await import(ORCH_PATH);
+  const { hasVerifiedTarget } = await import("./earnings_sync.mjs");
+  const { FLEET, isContainerRunning, deployAgent, selectSupervisorPorts } = await import("./fleet_registry.mjs");
   let psLines = [];
   try {
     psLines = String(execSync("ps -eo args", { timeout: 5000 })).split("\n");
   } catch {}
 
   const fixer = createAutoFixer({
-    fleet: FLEET,
+    fleet: FLEET.filter(item => selectSupervisorPorts().includes(item.port)),
     root: ROOT,
-    inboxDir: path.join(ROOT, "reports", "inbox"),
-    logFile: path.join(ROOT, "logs", "autofix.log"),
-    probes: { isContainerRunning, deployAgent, isPortAlive: (port) => psLines.some((l) => l.includes("survey_driver.mjs") && l.includes(`bound port ${port}`)) },
+    inboxDir: path.join(dataPaths(ROOT).reports, "inbox"),
+    logFile: path.join(dataPaths(ROOT).logs, "autofix.log"),
+    probes: { isContainerRunning, hasTargetMarker: hasVerifiedTarget, deployAgent: item => deployAgent(item, ROOT, { args: process.argv.slice(2) }),
+      isPortAlive: (port) => psLines.some((l) => l.includes("survey_driver.mjs") &&
+        (l.includes(`bound port ${port}`) || (new RegExp(`--port(?:=|\\s+)${port}(?:\\s|$)`).test(l) && /--harness(?:=|\s+)native(?:\s|$)/.test(l)))) },
   });
   const result = await fixer.tick(psLines);
   console.log(JSON.stringify(result, null, 2));

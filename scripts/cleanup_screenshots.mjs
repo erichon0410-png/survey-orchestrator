@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // scripts/cleanup_screenshots.mjs — Purge temporary and end-of-day verification screenshots.
 
+import { dataPaths } from "./data_paths.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const LOGS_DIR = path.join(ROOT, "logs");
+const LOGS_DIR = dataPaths(ROOT).logs;
+const isolated = LOGS_DIR !== path.join(ROOT, "logs");
 const TMP_DIR = os.tmpdir();
 
 export function cleanupScreenshots({ olderThanMs = 0 } = {}) {
@@ -36,13 +38,13 @@ export function cleanupScreenshots({ olderThanMs = 0 } = {}) {
   }
 
   // 1. Clean hermes_shot_* and shot_* in /tmp
-  processDir(TMP_DIR, /^(hermes_shot_|shot_|test_shot_).*\.png$/);
+  if (!isolated) processDir(TMP_DIR, /^(hermes_shot_|shot_|test_shot_).*\.png$/);
 
   // 2. Clean *.png in logs directory
   processDir(LOGS_DIR, /.*\.png$/);
 
   // 3. Clean root test screenshot artifacts
-  processDir(ROOT, /^(vision_test|screenshot_.*)\.png$/);
+  if (!isolated) processDir(ROOT, /^(vision_test|screenshot_.*)\.png$/);
 
   return { filesRemoved, bytesFreed };
 }

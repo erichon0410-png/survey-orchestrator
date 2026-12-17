@@ -1,3 +1,4 @@
+import { sites,parseBalance } from "../scripts/sites.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,7 +10,7 @@ const port = 39199; // Offline only; never discover or connect to fleet sessions
 function fixture(document, hostname = 'www.swagbucks.com') {
   const calls = [];
   const waits = [];
-  const sandbox = {
+  const sandbox = { sites, parseBalance,
     process: { argv: [] },
     setTimeout: (fn, delay) => { waits.push(delay); fn(); },
     withBidiSession: async (actualPort, options, fn) => {
@@ -89,7 +90,7 @@ await test('balance preserves selector parsing, including a genuine zero balance
   }
 });
 
-await test('balance fallback traverses the captured body and parses SB text', async () => {
+await test('ignores unscoped reward text', async () => {
   const body = {};
   const { read } = fixture({
     body, readyState: 'complete', querySelector: () => null,
@@ -100,7 +101,7 @@ await test('balance fallback traverses the captured body and parses SB text', as
       return { nextNode: () => nodes.shift() };
     },
   });
-  assert.deepEqual(JSON.parse(JSON.stringify(await read())), { raw: 1234, text: '1,234 SB', fallback: true });
+  assert.equal(await read(),null);
 });
 
 await test('balance returns null when a ready page has no balance', async () => {
@@ -116,4 +117,11 @@ await test('balance preserves unrelated evaluation errors for the caller', async
     readyState: 'complete', querySelector() { throw new Error('offline evaluation failure'); },
   });
   await assert.rejects(read(), /offline evaluation failure/);
+});
+
+test('strict site balance units and misleading labels',()=>{
+  assert.deepEqual(parseBalance(3013,'$1,200.04'),{cents:120004});
+  assert.deepEqual(parseBalance(3014,'3 SB'),{raw:3});
+  assert.deepEqual(parseBalance(3013,'0 points'),{raw:0});
+  for(const value of ['bonus 50 SB','5.0 SB','100 pts',null,'12,3 SB']) assert.equal(parseBalance(3014,value),null);
 });

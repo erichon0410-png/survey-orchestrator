@@ -343,7 +343,7 @@ console.log("[test] 5. evaluateControls processes harvested controls and yields 
   assert.equal(evaluateControls(null).canHandle, false);
 }
 
-console.log("[test] 6. unknown typed single-choice questions use the first enabled non-exclusive option");
+console.log("[test] 6. unknown typed single-choice questions abstain");
 {
   const group = {
     questionGroupId: 'prescreener', semanticType: 'single_choice', widgetType: 'radio',
@@ -356,10 +356,7 @@ console.log("[test] 6. unknown typed single-choice questions use the first enabl
     ],
   };
   const result = evaluateControls(group);
-  assert.equal(result.canHandle, true);
-  assert.deepEqual(result.answer, { type: 'single', optionId: 'alpha' });
-  assert.equal(result.confidence, 0.75);
-  assert.equal(result.reason, 'single_choice_first_option_fallback');
+  assert.equal(result.canHandle, false);
   assert.equal(result.targetControl, undefined);
   assert.equal(evaluateControls({ ...group, options: group.options.slice(0, 2) }).canHandle, false);
   assert.equal(evaluateControls({ ...group, options: [group.options[0]] }).reason, 'no_enabled_options');
@@ -368,7 +365,7 @@ console.log("[test] 6. unknown typed single-choice questions use the first enabl
   assert.equal(matched.confidence, 0.99);
 }
 
-console.log("[test] 7. typed dropdowns preserve persona matches and fall back to the first enabled option");
+console.log("[test] 7. typed dropdowns preserve persona matches and abstain on unknown options");
 {
   const group = {
     questionGroupId: 'dropdown', semanticType: 'dropdown', widgetType: 'select',
@@ -381,10 +378,7 @@ console.log("[test] 7. typed dropdowns preserve persona matches and fall back to
   };
   for (const variant of [group, { ...group, semanticType:'single_choice' }]) {
     const result = evaluateControls(variant);
-    assert.equal(result.canHandle, true);
-    assert.deepEqual(result.answer, { type:'single', optionId:'alpha' });
-    assert.equal(result.confidence, 0.75);
-    assert.equal(result.reason, 'dropdown_first_option_fallback');
+    assert.equal(result.canHandle, false);
     assert.equal(result.targetControl, undefined);
   }
   const matched = evaluateControls({ ...group, title:'Which state do you reside in?', options:[
@@ -395,13 +389,12 @@ console.log("[test] 7. typed dropdowns preserve persona matches and fall back to
   assert.ok(matched.confidence >= 0.85);
   assert.notEqual(matched.reason, 'dropdown_first_option_fallback');
   const multiple = evaluateControls({ ...group, multiple:true });
-  assert.deepEqual(multiple.answer, { type:'set', optionIds:['alpha'] });
-  assert.equal(multiple.confidence, 0.75);
+  assert.equal(multiple.canHandle,false);
   const exclusive = evaluateControls({ ...group, options:[
     { optionId:'none', role:'option', label:'None of the above', value:'none', exclusive:true },
     ...group.options,
   ] });
-  assert.deepEqual(exclusive.answer, { type:'single', optionId:'none' }, 'dropdowns use the first enabled option');
+  assert.equal(exclusive.canHandle,false);
   for (const options of [[], [group.options[0]]]) {
     assert.deepEqual(evaluateControls({ ...group, options }), { canHandle:false, reason:'no_enabled_options' });
   }
@@ -469,8 +462,7 @@ console.log("[test] 10. Typed numeric and text fallback handlers");
     options: [{ optionId: "input_1", tag: "input", type: "number" }],
   };
   const numDec = evaluateControls(numGroup);
-  assert.equal(numDec.canHandle, true);
-  assert.equal(numDec.answer.value, 1);
+  assert.equal(numDec.canHandle,false);
 
   const textGroup = {
     questionGroupId: "q_text",
@@ -479,8 +471,7 @@ console.log("[test] 10. Typed numeric and text fallback handlers");
     options: [{ optionId: "input_2", tag: "input", type: "text" }],
   };
   const textDec = evaluateControls(textGroup);
-  assert.equal(textDec.canHandle, true);
-  assert.ok(textDec.answer.value.includes("Good quality"));
+  assert.equal(textDec.canHandle,false);
 
   // Textarea should correctly require System 2
   const textareaGroup = {
@@ -557,7 +548,7 @@ console.log("[test] 11. Newly synchronized 20 Swagbucks profile answers match de
     "Rosacea",
     "None",
   ]);
-  assert.equal(dermRes?.choice, "Acne");
+  assert.equal(dermRes,null);
 
   // Health: Diabetes
   const diabRes = decideChoice("Have you been diagnosed with any of the following diabetes conditions?", [
@@ -566,7 +557,7 @@ console.log("[test] 11. Newly synchronized 20 Swagbucks profile answers match de
     "Gestational diabetes",
     "None",
   ]);
-  assert.equal(diabRes?.choice, "Type 1 diabetes");
+  assert.equal(diabRes,null);
 
   // Health: Neurological
   const neuroRes = decideChoice("Diagnosed with any medical conditions related to neurological/nervous system disorders?", [
@@ -574,7 +565,7 @@ console.log("[test] 11. Newly synchronized 20 Swagbucks profile answers match de
     "Epilepsy",
     "None",
   ]);
-  assert.equal(neuroRes?.choice, "Migraines");
+  assert.equal(neuroRes,null);
 
   // Health: Household condition
   const hhIllRes = decideChoice("Has anyone ELSE IN your household been diagnosed WITH ANY of the following illnesses/conditions?", [
@@ -583,7 +574,7 @@ console.log("[test] 11. Newly synchronized 20 Swagbucks profile answers match de
     "Cancer",
     "None",
   ]);
-  assert.equal(hhIllRes?.choice, "High Cholesterol");
+  assert.equal(hhIllRes,null);
 
   // Health: Household other illnesses (None)
   const hhNoneRes = decideChoice("Does anyone else in your household suffer from any of the following illnesses/conditions?", [
@@ -591,7 +582,7 @@ console.log("[test] 11. Newly synchronized 20 Swagbucks profile answers match de
     "Crohn's Disease",
     "None",
   ]);
-  assert.equal(hhNoneRes?.choice, "None");
+  assert.equal(hhNoneRes,null);
 
   // Automotive: Motorcycle -> No
   const motoRes = decideNoul("Do you own a motorcycle?", ["Yes", "No"]);

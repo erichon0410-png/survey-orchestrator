@@ -1,3 +1,4 @@
+import "./lib/isolated_data.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as supervisor from '../scripts/fleet_supervisor.mjs';

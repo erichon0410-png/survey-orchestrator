@@ -10,7 +10,9 @@ Xvfb "$DISPLAY" -screen 0 1920x1080x24 -ac +extension GLX +render -noreset &
 XVFB_PID=$!
 x11vnc -display "$DISPLAY" -rfbport 5900 -forever -shared -nopw -listen 0.0.0.0 &
 X11VNC_PID=$!
-trap 'kill "$X11VNC_PID" "$XVFB_PID" 2>/dev/null || true' EXIT TERM INT
+GECKODRIVER_PID=""
+INIT_PID=""
+trap 'kill "$INIT_PID" "$GECKODRIVER_PID" "$X11VNC_PID" "$XVFB_PID" 2>/dev/null || true' EXIT TERM INT
 
 # Disable content sandbox (container seccomp blocks user namespaces).
 export MOZ_DISABLE_CONTENT_SANDBOX=1
@@ -25,6 +27,18 @@ echo "[svc-camoufox] Starting Xvfb + x11vnc + geckodriver + Camoufox (HTTP 4444,
 
 # WebDriver HTTP on 4444. The client sets the persistent profile through
 # moz:firefoxOptions at session creation.
-exec /command/s6-setuidgid abc /usr/local/bin/geckodriver \
+/command/s6-setuidgid abc /usr/local/bin/geckodriver \
   --port 4444 \
-  --binary /usr/local/bin/camoufox-browser
+  --binary /usr/local/bin/camoufox-browser &
+GECKODRIVER_PID=$!
+
+# One-time bootstrap: create the single persistent /wd/session at DEFAULT_URL
+# (webSocketUrl: true) and register it with svc-viewer. Never steals an existing
+# session; VNC stays available for a one-time manual sign-in on the persistent profile volume.
+export VIEWER_URL="${VIEWER_URL:-http://127.0.0.1:3000}"
+node /etc/s6-overlay/s6-rc.d/svc-camoufox/init-session.mjs &
+INIT_PID=$!
+wait "$INIT_PID" || true
+INIT_PID=""
+
+wait "$GECKODRIVER_PID"

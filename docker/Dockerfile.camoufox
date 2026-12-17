@@ -40,7 +40,7 @@ RUN chmod 755 /etc/s6-overlay/s6-rc.d/svc-viewer/run && \
 
 # Register a complete s6 longrun service, including the source type file.
 COPY docker/s6-rc.d/svc-camoufox /etc/s6-overlay/s6-rc.d/svc-camoufox
-RUN chmod 755 /etc/s6-overlay/s6-rc.d/svc-camoufox/run && \
+RUN chmod 755 /etc/s6-overlay/s6-rc.d/svc-camoufox/run /etc/s6-overlay/s6-rc.d/svc-camoufox/init-session.mjs && \
     touch /etc/s6-overlay/s6-rc.d/user/contents.d/svc-camoufox
 
 # Suppress Chromium unconditionally: svc-chromium is a directory, not a file.

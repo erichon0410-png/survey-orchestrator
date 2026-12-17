@@ -1,12 +1,9 @@
 #!/usr/bin/env node
 // scripts/ensure_fleet_navigation.mjs — Ensure all fleet containers are navigated to their assigned platform dashboard.
 //
-// 3/2 Fleet Split:
+// Active fleet:
 //   3013 -> SurveyJunkie (https://app.surveyjunkie.com/)
 //   3014 -> Swagbucks    (https://www.swagbucks.com/surveys)
-//   3015 -> SurveyJunkie (https://app.surveyjunkie.com/)
-//   3016 -> SurveyJunkie (https://app.surveyjunkie.com/)
-//   3017 -> Swagbucks    (https://www.swagbucks.com/surveys)
 
 import { PORT_TO_PLATFORM, pruneExcessTabs } from "./survey_driver.mjs";
 
@@ -83,7 +80,7 @@ export async function navigatePortToPlatform(port, options = {}) {
 }
 
 export async function ensureAllFleetNavigation(options = {}) {
-  const ports = options.ports || [3013, 3014, 3015, 3016, 3017];
+  const ports = (options.ports || [3013, 3014]).filter(p => [3013, 3014].includes(Number(p)));
   const results = [];
   for (const port of ports) {
     const res = await navigatePortToPlatform(port, options);
