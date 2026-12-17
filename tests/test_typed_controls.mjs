@@ -1059,3 +1059,59 @@ test('stretched informational controls do not steal forward navigation from Next
     assert.equal(info.isSubmitOrNext, false);
   }
 });
+
+test('binary choice clicks the button around its hidden label instead of the HTML probe', async () => {
+  const h = await load(`<fieldset><legend>Choose Yes or No</legend>
+    <div><input type="radio" hidden name="pick" id="ans737.1.4">
+      <button type="button" id="yesButton" style="width:160px;height:48px"
+        onclick="document.getElementById('ans737.1.4').click()">Yes<span><label hidden for="ans737.1.4">Yes</label></span></button></div>
+    <div><input type="radio" hidden name="pick" id="other">
+      <button type="button" onclick="document.getElementById('other').click()">No<label hidden for="other">No</label></button></div>
+  </fieldset>`);
+  const group = groupFor(h, 'single_choice');
+  const option = group.options.find(o => o.optionId === 'ans737.1.4');
+  Object.assign(option, { selector:'#stale', x:1, y:1 });
+  const probe = await page.evaluate(({ optionId, selector, x, y }) => {
+    window.hits = [];
+    document.onpointerdown = e => window.hits.push([e.target.id, e.clientX, e.clientY]);
+    return {
+      idFound: !!document.getElementById(optionId),
+      selectorMatches: document.querySelectorAll(selector).length,
+      labelMatches: document.querySelectorAll('label[for="' + optionId + '"]').length,
+      coordinateHit: document.elementFromPoint(x, y)?.tagName,
+      inFrame: window !== window.top, iframeCount: document.querySelectorAll('iframe').length,
+    };
+  }, option);
+  assert.deepEqual(probe, { idFound:true, selectorMatches:0, labelMatches:1, coordinateHit:'HTML', inFrame:false, iframeCount:0 });
+  const box = await page.locator('#yesButton').boundingBox();
+  const result = await runner.executeTypedAnswer(client, group, { type:'single', optionId:option.optionId }, opts);
+  assert.equal(result.verified, true, result.reason);
+  assert.deepEqual(await page.evaluate(() => window.hits),
+    [['yesButton', Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)]]);
+  assert.equal(await page.isChecked('#other'), false);
+});
+
+test('label ancestor fallback refuses covered, disabled, shared and submit buttons', async () => {
+  for (const variant of ['covered', 'disabled', 'shared', 'submit']) {
+    const h = await load(`<form><fieldset><legend>Choose Yes or No</legend>
+      <div style="position:relative">
+        <input type="radio" hidden name="pick" id="yes">
+        <button type="${variant === 'submit' ? 'submit' : 'button'}" ${variant === 'disabled' ? 'disabled' : ''}>
+          Yes<label hidden for="yes">Yes</label>
+          ${variant === 'shared' ? '<label hidden for="no">No</label>' : ''}
+        </button>
+        ${variant === 'covered' ? '<span style="position:absolute;inset:0">Overlay</span>' : ''}
+      </div>
+      <div><input type="radio" hidden name="pick" id="no"><label for="no">No</label></div>
+    </fieldset></form>`);
+    const group = groupFor(h, 'single_choice');
+    await page.evaluate(() => {
+      window.hits = [];
+      document.onpointerdown = e => window.hits.push(e.target.tagName);
+      document.onsubmit = e => e.preventDefault();
+    });
+    const result = await runner.executeTypedAnswer(client, group, {type:'single', optionId:'yes'}, { ...opts, logFn:() => {} });
+    assert.equal(result.verified, false, variant);
+    assert.deepEqual(await page.evaluate(() => window.hits), [], variant);
+  }
+});

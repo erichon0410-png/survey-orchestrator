@@ -105,7 +105,6 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
         const label = hit.closest('label');
         return label ? associated.has(label) && (!label.control || label.control === el) : singleWrapper?.contains(hit);
       };
-      if (coordinateFallback && ownsHit(cachedHit())) return point(cached.x, cached.y, true);
       const visible = node => {
         const style = getComputedStyle(node);
         return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
@@ -124,6 +123,33 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
       };
       const initial = el.getBoundingClientRect();
       const styled = !visible(el) || initial.width <= 10 || initial.height <= 10 || initial.left < 0 || initial.top < 0;
+      // A hidden label may sit inside the real button, separate from its
+      // radio input. Only follow that association to an unambiguous choice.
+      const choiceSelector = 'button, label, [role="button"], [role="radio"], [role="checkbox"], [onclick]';
+      for (const label of associated) {
+        if (!styled && ownsHit(document.elementFromPoint(initial.left + initial.width / 2, initial.top + initial.height / 2))) break;
+        for (let node = label.parentElement; node && node !== document.body; node = node.parentElement) {
+          if (node.matches('a, form, fieldset')) break;
+          if (!node.matches(choiceSelector)) continue;
+          if (node.closest(':disabled, [disabled], [aria-disabled="true"], [inert]')) return fail('option_missing_or_disabled');
+          if (node.tagName === 'BUTTON' && node.form && node.type !== 'button') break;
+          if (!visible(node) || !node.getClientRects().length) continue;
+          const choices = node.querySelectorAll('label, input, button, a, select, textarea, [role="button"], [role="radio"], [role="checkbox"]');
+          if (Array.from(choices).some(c => c !== el && !associated.has(c))) break;
+          scroll(node);
+          if (!el.isConnected || !node.contains(label)) return fail('option_target_not_found');
+          const rect = node.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const x = Math.round(rect.left + rect.width / 2);
+          const y = Math.round(rect.top + rect.height / 2);
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || !node.contains(hit)) break;
+          const action = hit.closest(choiceSelector + ', a, input, select, textarea');
+          if (action === node || action === label || action === el) return point(x, y);
+          break;
+        }
+      }
+      if (coordinateFallback && ownsHit(cachedHit())) return point(cached.x, cached.y, true);
       const targets = styled ? [...associated, el] : [el, ...associated];
       if (singleWrapper && singleWrapper !== el) targets.push(singleWrapper);
       for (const target of targets) {

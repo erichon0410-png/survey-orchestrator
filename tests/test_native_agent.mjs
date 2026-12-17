@@ -2498,3 +2498,81 @@ test("a rejected profile card cannot relaunch through its Take survey label", as
   assert.deepEqual(clicks, []);
   assert.equal(summary.quit_reason, "no_available_surveys", JSON.stringify(summary));
 });
+
+async function runShellSequence(t, { start = 1, recoverAt = 7 } = {}) {
+  const nextQuestion = `<form method="POST" action="/submit">
+    <label>Which shape?<input name="shape" required></label>
+    <button type="submit">Submit Survey</button></form>`;
+  const requests = [], answers = [];
+  const server = http.createServer((req, res) => {
+    if (req.url === "/surveys") {
+      // Completion is followed by an independent dashboard balance refresh.
+      return res.end("<main>Available surveys</main>");
+    }
+    requests.push(req.method + " " + req.url);
+    res.writeHead(200, { "Content-Type": "text/html" });
+    if (req.url === "/submit") return res.end("<main>Thank you for completing the survey!</main>");
+    if (req.url === "/survey/shell") return res.end("<main>Partner</main>");
+    const first = req.url === "/survey/1";
+    res.end(`<main><label>Which colour for item ${first ? 1 : 2}?<input required id="colour"></label>
+      <button onclick="location.href='/survey/${first ? 2 : 'shell'}'">Continue</button></main>`);
+  });
+  const origin = await listen(server, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, origin + "/survey/" + start);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "empty-shell-"));
+  let polls = 0;
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014, siteUrl: origin + "/surveys", authorized: true, dataDir, ...viewer, maxPageSteps: 4,
+    provider: "openai-compatible", model: "test-model", paceActions: false, emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    wait: async ms => {
+      if ((ms === 1000 || ms === 1500) && viewer.page.url().endsWith("/survey/shell")) {
+        if (++polls === recoverAt) await viewer.page.evaluate(html => { document.body.innerHTML = html; }, nextQuestion);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, ms));
+    },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snapshot = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
+      assert.equal(snapshot.questionGroups.length, 1);
+      const value = prompt.includes("Which shape?") ? "square" : "blue";
+      answers.push(value);
+      const decision = { action:"answer_and_advance", answers:[{ questionGroupId:"Q1", answer:{ type:"text", value } }] };
+      return Response.json({ choices:[{ message:{ content:JSON.stringify(decision) } }] });
+    },
+  }), { dir:logs, list:() => [] });
+  return { summary, polls, requests, answers };
+}
+
+test("post-progression empty shell recovers on the same tab after the fifth poll", async t => {
+  const { summary, polls, requests, answers } = await runShellSequence(t);
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.equal(polls, 7);
+  assert.equal(summary.questions_answered, 3);
+  assert.deepEqual(answers, ["blue", "blue", "square"]);
+  assert.deepEqual(requests, ["GET /survey/1", "GET /survey/2", "GET /survey/shell", "POST /submit"]);
+});
+
+test("one post-progression empty shell resumes on the first reinspection", async t => {
+  const { summary, polls, answers } = await runShellSequence(t, { recoverAt: 1 });
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.equal(polls, 1);
+  assert.deepEqual(answers, ["blue", "blue", "square"]);
+});
+
+test("an initial unknown shell stops without progression retries", async t => {
+  const { summary, polls, answers } = await runShellSequence(t, { start: "shell" });
+  assert.equal(summary.final_state, "quit_early");
+  assert.equal(summary.quit_reason, "unknown");
+  assert.equal(polls, 0);
+  assert.deepEqual(answers, []);
+});
+
+test("a persistent post-progression empty shell exhausts one bounded wait", async t => {
+  const { summary, polls, answers } = await runShellSequence(t, { recoverAt: Infinity });
+  assert.equal(summary.final_state, "quit_early");
+  assert.equal(summary.quit_reason, "unknown");
+  assert.equal(polls, 20);
+  assert.deepEqual(answers, ["blue", "blue"]);
+});

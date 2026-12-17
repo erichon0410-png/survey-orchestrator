@@ -850,7 +850,7 @@ export async function runNativeAgent({
         let hasLaunchedEvent = false;
         let hasSubmittedFinal = false;
         let dialogQuestionUrl = null;
-        let loadingPolls = 0;
+        let awaitingProgressionPage = false;
         const recentActions = [];
         const activatedAdaptive = new Map();
         const adaptiveKey = c => `${c.sourceContextId || ""}|${c.selector || ""}|${c.label || ""}`;
@@ -909,18 +909,41 @@ export async function runNativeAgent({
           }).catch(() => {});
           activeSignal.throwIfAborted();
 
-          action("inspect", "form");
-          let harvest = await harvestTab(client, activeRootContext, { explore: true, signal: activeSignal, maxAttempts: 3 });
-          if (!harvest) {
-            row.final_state = "quit_early";
-            row.quit_reason = "survey_tab_closed";
-            return;
+          // One successful advance grants one bounded hydration window.
+          // Poll the same tab without spending additional model/page steps.
+          const freshLaunch = step === 0 && launchedFromDashboard && !!landedTab;
+          const shellLimit = awaitingProgressionPage ? 20 : freshLaunch ? 5 : 0;
+          let harvest, state, afterDialogQuestion;
+          for (let poll = 0; ; poll++) {
+            activeSignal.throwIfAborted();
+            action("inspect", "form");
+            harvest = await harvestTab(client, activeRootContext, {
+              explore: true, signal: activeSignal, maxAttempts: poll === 0 ? 3 : 1,
+            });
+            if (!harvest) {
+              row.final_state = "quit_early";
+              row.quit_reason = "survey_tab_closed";
+              return;
+            }
+            if (!row.survey_url && harvest.url) row.survey_url = sanitizeUrl(harvest.url);
+            afterDialogQuestion = !!dialogQuestionUrl && harvest.url === dialogQuestionUrl;
+            state = classifyPageState(harvest, { ...harvest, afterDialogQuestion });
+            const emptyShell = ["unknown", "error_page", "interstitial"].includes(state.category) &&
+              !visibleQuestionGroups(harvest).length && !extractActionControls(harvest).length &&
+              (!harvest.nextButton || harvest.nextButton.disabled);
+            if (!emptyShell && state.category !== "loading_interstitial") break;
+            // Single-attempt rechecks share one budget even if the redirect
+            // alternates between a blank document and a loading message.
+            const pollLimit = emptyShell ? shellLimit : 12;
+            if (poll >= pollLimit) {
+              row.final_state = "quit_early";
+              row.quit_reason = state.category;
+              return;
+            }
+            await wait(emptyShell && freshLaunch ? 1000 : 1500, activeSignal);
           }
+          awaitingProgressionPage = false;
           applyActivatedAdaptive(harvest);
-
-          if (!row.survey_url && harvest.url) row.survey_url = sanitizeUrl(harvest.url);
-          const afterDialogQuestion = !!dialogQuestionUrl && harvest.url === dialogQuestionUrl;
-          const state = classifyPageState(harvest, { ...harvest, afterDialogQuestion });
           if (afterDialogQuestion && state.category === "interstitial") {
             hasSubmittedFinal = false;
             harvest = {
@@ -930,17 +953,6 @@ export async function runNativeAgent({
               questionGroups: visibleQuestionGroups(harvest),
             };
           }
-          // A partner redirect can leave a ready document with no controls.
-          // Reinspect the same tab without clicking or opening another survey.
-          const emptyShell = (state.category === "unknown" || state.category === "error_page" ||
-            state.category === "interstitial") && !visibleQuestionGroups(harvest).length &&
-            !extractActionControls(harvest).length && (!harvest.nextButton || harvest.nextButton.disabled);
-          const loadingLimit = state.category === "loading_interstitial" ? 12 : 5;
-          if ((state.category === "loading_interstitial" || emptyShell) && loadingPolls++ < loadingLimit) {
-            await wait(state.category === "loading_interstitial" ? 1500 : 1000, activeSignal);
-            continue;
-          }
-          loadingPolls = 0;
           if (requiresImmediateStop(state)) {
             row.final_state = "quit_early";
             row.quit_reason = state.category;
@@ -1408,6 +1420,7 @@ export async function runNativeAgent({
           if (transition.transitioned) {
             recentActions.length = 0;
             if (transition.popup) remember(nextBtn, "opened a new tab");
+            awaitingProgressionPage = true;
             row.progressions++;
             progress(`${transition.scan?.sig || transition.currentUrl || step}`);
             emitSafe({ ...base, event: "progress", step, progressions: row.progressions, questions_answered: row.questions_answered });

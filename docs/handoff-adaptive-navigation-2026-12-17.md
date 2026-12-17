@@ -16,7 +16,7 @@ The separate grid and launch review recorded 467 passing tests at that time. Use
 
 - **Moving controls.** Re-read the page after an interaction. Match a choice to its source frame and current identity before clicking. For a label without a box, measure the rendered child or text and check the hit target. Verify selection again after the click.
 - **Validation.** A failed Continue can leave the URL unchanged. Retain the failed action and validation feedback. If a field changes its bounds during input, use the refreshed constraints for the retry.
-- **Slow redirects.** A control-less page can finish loading while it still says “Please wait” or “Redirecting”. The native agent allows up to twelve 1.5-second waits for loading pages and five one-second waits for other empty shells. A provider timeout ends the attempt without clicking a return button.
+- **Slow redirects.** A control-less page can finish loading while it still says “Please wait” or “Redirecting”. After a successful advance, the agent allows up to twenty 1.5-second waits for an empty shell in the same tab. A usable page ends that grace period. A fresh dashboard launch gets five one-second waits to render its first controls. An already-open empty unknown page stops after the initial inspection. An explicit loading page still gets up to twelve waits. A provider timeout ends the attempt without clicking a return button.
 - **Dashboard cards.** Keep the duration and reward in card metadata. A nearby “Continue reading” caption must not turn a separate information button into Next. A rejected profile card must stay excluded even when its accessible name says “Take survey”.
 
 ## Remaining observations
