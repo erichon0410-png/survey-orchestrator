@@ -1,0 +1,739 @@
+{
+  "date": "2026-12-16",
+  "scope": "Real local Camoufox containers, geckodriver BiDi and Basalt inference. Disposable studies and balances. No persistent profiles.",
+  "dependencies": [
+    "ws"
+  ],
+  "commands": {
+    "direct-3013": "node scripts/survey_driver.mjs --harness native --port 3013 --fixture camoufox --authorized --max-surveys 1",
+    "direct-3014": "node scripts/survey_driver.mjs --harness native --port 3014 --fixture camoufox --authorized --max-surveys 1",
+    "parallel-cam": "npm run fleet:start -- --harness native --parallel --fixture camoufox --authorized --max-surveys 1"
+  },
+  "sha256": {
+    "scripts/survey_driver.mjs": "a5244781f2810fce841bb66ddeceb0f2edb2a7a07b60a7a7dceca139294ea3a3",
+    "scripts/native_harness.mjs": "9eff4b7c8919732e8719cc51864edc17a3558efa21facaa413780e526a5b8d79",
+    "scripts/camoufox_fixture.mjs": "9f74c97a8a1bf6ced134d092992d858360b5034b85774b9f83bad030cedc88aa",
+    "scripts/camoufox_study.mjs": "3d803e836059ddd7efedd15a62c90a6e77c2e530532d459dae19c36ad505f127",
+    "scripts/native_agent.mjs": "87828d812a388e9debb36151c0836cfc2d64875d6cc4a37f005e640e766e17ba",
+    "scripts/native_ai_provider.mjs": "752f242b23606da39360bb61e90df7ec4e3c96f13820154b10538aec75f33039",
+    "scripts/stealth_mouse.mjs": "571af68c3c0091972b04bb2782ef8a708ad60e0c9f9291a83e9c9b7536dfb216",
+    "scripts/profile.mjs": "a6269edba85fabba132289d982f4220e7961065a6703e5dc113b788265c2a295"
+  },
+  "npm_test": [
+    "ℹ tests 439",
+    "ℹ suites 7",
+    "ℹ pass 439",
+    "ℹ fail 0",
+    "ℹ cancelled 0",
+    "ℹ skipped 0",
+    "ℹ todo 0",
+    "ℹ duration_ms 58688.38775"
+  ],
+  "runs": [
+    {
+      "command": "direct-3013",
+      "port": 3013,
+      "container": {
+        "event": "container",
+        "port": 3013,
+        "imageId": "sha256:2ec418ea305dda2517055b06c3895ed283fcf8f97238fb6910f6d5b6bab6b6a7",
+        "version": "geckodriver 0.37.1 (300705c65d1b 2026-07-17 09:25 +0000)",
+        "simulated": true
+      },
+      "proof": {
+        "event": "proof",
+        "port": 3013,
+        "simulated": true,
+        "calls": [
+          {
+            "model": "qwen4-35b-a3b-uncensored-nvfp4",
+            "status": 200,
+            "tokens": 1273
+          },
+          {
+            "model": "qwen4-35b-a3b-uncensored-nvfp4",
+            "status": 200,
+            "tokens": 1086
+          }
+        ],
+        "audit": {
+          "posts": [
+            [
+              "/shape",
+              "colour=blue"
+            ],
+            [
+              "/submit",
+              "shape=square"
+            ]
+          ],
+          "balances": [
+            500,
+            600
+          ],
+          "events": [
+            [
+              "click",
+              "A",
+              ""
+            ],
+            [
+              "click",
+              "INPUT",
+              "blue"
+            ],
+            [
+              "input",
+              "INPUT",
+              "blue"
+            ],
+            [
+              "click",
+              "BUTTON",
+              ""
+            ],
+            [
+              "submit",
+              "FORM",
+              ""
+            ],
+            [
+              "click",
+              "INPUT",
+              ""
+            ],
+            [
+              "input",
+              "INPUT",
+              "s"
+            ],
+            [
+              "input",
+              "INPUT",
+              "sq"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squ"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squa"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squar"
+            ],
+            [
+              "input",
+              "INPUT",
+              "square"
+            ],
+            [
+              "click",
+              "BUTTON",
+              ""
+            ],
+            [
+              "submit",
+              "FORM",
+              ""
+            ]
+          ],
+          "receipt_present": true
+        },
+        "ledger": [
+          500,
+          600
+        ],
+        "state": "complete",
+        "reason": null
+      },
+      "summary": {
+        "port": 3013,
+        "simulated": true,
+        "read_only": false,
+        "event": "summary",
+        "attempt": 1,
+        "provider": "openai-compatible",
+        "model": "qwen4-35b-a3b-uncensored-nvfp4",
+        "questions_total": 2,
+        "questions_answered": 2,
+        "manual_actions": 0,
+        "progressions": 2,
+        "time_to_first_answer": 2.662,
+        "avg_time_per_question": 3.2405,
+        "final_state": "complete",
+        "completion_confirmed": true,
+        "opening_balance_usd": 5,
+        "closing_balance_usd": 6,
+        "credit_verified": true,
+        "credit_usd": 1,
+        "target_reached": false,
+        "stuck_question_index": null,
+        "stuck_screenshot": null,
+        "quit_reason": null,
+        "total_time": 6.481
+      },
+      "marker": {
+        "version": 2,
+        "type": "survey_completed",
+        "status": "completed",
+        "port": 3013,
+        "ts": "2026-12-16T22:04:55.980Z",
+        "date": "2026-12-16",
+        "earned_usd": null,
+        "simulated": true
+      },
+      "actions": [
+        "ACTION: inspect | TARGET: session",
+        "ACTION: inspect | TARGET: connect",
+        "ACTION: inspect | TARGET: browser_tabs",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > a:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > fieldset:nth-of-type(1) > label:nth-of-type(1) > input:nth-of-type(1)",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: #shape",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: inspect | TARGET: submission_confirmation",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: inspect | TARGET: balance"
+      ]
+    },
+    {
+      "command": "direct-3014",
+      "port": 3014,
+      "container": {
+        "event": "container",
+        "port": 3014,
+        "imageId": "sha256:2ec418ea305dda2517055b06c3895ed283fcf8f97238fb6910f6d5b6bab6b6a7",
+        "version": "geckodriver 0.37.1 (300705c65d1b 2026-07-17 09:25 +0000)",
+        "simulated": true
+      },
+      "proof": {
+        "event": "proof",
+        "port": 3014,
+        "simulated": true,
+        "calls": [
+          {
+            "model": "qwen4-35b-a3b-uncensored-nvfp4",
+            "status": 200,
+            "tokens": 1284
+          },
+          {
+            "model": "qwen4-35b-a3b-uncensored-nvfp4",
+            "status": 200,
+            "tokens": 1085
+          }
+        ],
+        "audit": {
+          "posts": [
+            [
+              "/shape",
+              "colour=blue"
+            ],
+            [
+              "/submit",
+              "shape=square"
+            ]
+          ],
+          "balances": [
+            700,
+            800
+          ],
+          "events": [
+            [
+              "click",
+              "A",
+              ""
+            ],
+            [
+              "click",
+              "INPUT",
+              "blue"
+            ],
+            [
+              "input",
+              "INPUT",
+              "blue"
+            ],
+            [
+              "click",
+              "BUTTON",
+              ""
+            ],
+            [
+              "submit",
+              "FORM",
+              ""
+            ],
+            [
+              "click",
+              "INPUT",
+              ""
+            ],
+            [
+              "input",
+              "INPUT",
+              "s"
+            ],
+            [
+              "input",
+              "INPUT",
+              "sq"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squ"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squa"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squar"
+            ],
+            [
+              "input",
+              "INPUT",
+              "square"
+            ],
+            [
+              "click",
+              "BUTTON",
+              ""
+            ],
+            [
+              "submit",
+              "FORM",
+              ""
+            ]
+          ],
+          "receipt_present": true
+        },
+        "ledger": [
+          700,
+          800
+        ],
+        "state": "complete",
+        "reason": null
+      },
+      "summary": {
+        "port": 3014,
+        "simulated": true,
+        "read_only": false,
+        "event": "summary",
+        "attempt": 1,
+        "provider": "openai-compatible",
+        "model": "qwen4-35b-a3b-uncensored-nvfp4",
+        "questions_total": 2,
+        "questions_answered": 2,
+        "manual_actions": 0,
+        "progressions": 2,
+        "time_to_first_answer": 2.561,
+        "avg_time_per_question": 3.234,
+        "final_state": "complete",
+        "completion_confirmed": true,
+        "opening_balance_usd": 7,
+        "closing_balance_usd": 8,
+        "credit_verified": true,
+        "credit_usd": 1,
+        "target_reached": false,
+        "stuck_question_index": null,
+        "stuck_screenshot": null,
+        "quit_reason": null,
+        "total_time": 6.468
+      },
+      "marker": {
+        "version": 2,
+        "type": "survey_completed",
+        "status": "completed",
+        "port": 3014,
+        "ts": "2026-12-16T22:05:05.167Z",
+        "date": "2026-12-16",
+        "earned_usd": null,
+        "simulated": true
+      },
+      "actions": [
+        "ACTION: inspect | TARGET: session",
+        "ACTION: inspect | TARGET: connect",
+        "ACTION: inspect | TARGET: browser_tabs",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > a:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > fieldset:nth-of-type(1) > label:nth-of-type(1) > input:nth-of-type(1)",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: #shape",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: inspect | TARGET: submission_confirmation",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: inspect | TARGET: balance"
+      ]
+    },
+    {
+      "command": "parallel-cam",
+      "port": 3013,
+      "container": {
+        "event": "container",
+        "port": 3013,
+        "imageId": "sha256:2ec418ea305dda2517055b06c3895ed283fcf8f97238fb6910f6d5b6bab6b6a7",
+        "version": "geckodriver 0.37.1 (300705c65d1b 2026-07-17 09:25 +0000)",
+        "simulated": true
+      },
+      "proof": {
+        "event": "proof",
+        "port": 3013,
+        "simulated": true,
+        "calls": [
+          {
+            "model": "qwen4-35b-a3b-uncensored-nvfp4",
+            "status": 200,
+            "tokens": 1271
+          },
+          {
+            "model": "qwen4-35b-a3b-uncensored-nvfp4",
+            "status": 200,
+            "tokens": 1092
+          }
+        ],
+        "audit": {
+          "posts": [
+            [
+              "/shape",
+              "colour=blue"
+            ],
+            [
+              "/submit",
+              "shape=square"
+            ]
+          ],
+          "balances": [
+            500,
+            600
+          ],
+          "events": [
+            [
+              "click",
+              "A",
+              ""
+            ],
+            [
+              "click",
+              "INPUT",
+              "blue"
+            ],
+            [
+              "input",
+              "INPUT",
+              "blue"
+            ],
+            [
+              "click",
+              "BUTTON",
+              ""
+            ],
+            [
+              "submit",
+              "FORM",
+              ""
+            ],
+            [
+              "click",
+              "INPUT",
+              ""
+            ],
+            [
+              "input",
+              "INPUT",
+              "s"
+            ],
+            [
+              "input",
+              "INPUT",
+              "sq"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squ"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squa"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squar"
+            ],
+            [
+              "input",
+              "INPUT",
+              "square"
+            ],
+            [
+              "click",
+              "BUTTON",
+              ""
+            ],
+            [
+              "submit",
+              "FORM",
+              ""
+            ]
+          ],
+          "receipt_present": true
+        },
+        "ledger": [
+          500,
+          600
+        ],
+        "state": "complete",
+        "reason": null
+      },
+      "summary": {
+        "port": 3013,
+        "simulated": true,
+        "read_only": false,
+        "event": "summary",
+        "attempt": 1,
+        "provider": "openai-compatible",
+        "model": "qwen4-35b-a3b-uncensored-nvfp4",
+        "questions_total": 2,
+        "questions_answered": 2,
+        "manual_actions": 0,
+        "progressions": 2,
+        "time_to_first_answer": 2.58,
+        "avg_time_per_question": 3.2475,
+        "final_state": "complete",
+        "completion_confirmed": true,
+        "opening_balance_usd": 5,
+        "closing_balance_usd": 6,
+        "credit_verified": true,
+        "credit_usd": 1,
+        "target_reached": false,
+        "stuck_question_index": null,
+        "stuck_screenshot": null,
+        "quit_reason": null,
+        "total_time": 6.495
+      },
+      "marker": {
+        "version": 2,
+        "type": "survey_completed",
+        "status": "completed",
+        "port": 3013,
+        "ts": "2026-12-16T22:05:17.507Z",
+        "date": "2026-12-16",
+        "earned_usd": null,
+        "simulated": true
+      },
+      "actions": [
+        "ACTION: inspect | TARGET: session",
+        "ACTION: inspect | TARGET: connect",
+        "ACTION: inspect | TARGET: browser_tabs",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > a:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > fieldset:nth-of-type(1) > label:nth-of-type(1) > input:nth-of-type(1)",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: #shape",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: inspect | TARGET: submission_confirmation",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: inspect | TARGET: balance"
+      ]
+    },
+    {
+      "command": "parallel-cam",
+      "port": 3014,
+      "container": {
+        "event": "container",
+        "port": 3014,
+        "imageId": "sha256:2ec418ea305dda2517055b06c3895ed283fcf8f97238fb6910f6d5b6bab6b6a7",
+        "version": "geckodriver 0.37.1 (300705c65d1b 2026-07-17 09:25 +0000)",
+        "simulated": true
+      },
+      "proof": {
+        "event": "proof",
+        "port": 3014,
+        "simulated": true,
+        "calls": [
+          {
+            "model": "qwen4-35b-a3b-uncensored-nvfp4",
+            "status": 200,
+            "tokens": 1220
+          },
+          {
+            "model": "qwen4-35b-a3b-uncensored-nvfp4",
+            "status": 200,
+            "tokens": 1088
+          }
+        ],
+        "audit": {
+          "posts": [
+            [
+              "/shape",
+              "colour=blue"
+            ],
+            [
+              "/submit",
+              "shape=square"
+            ]
+          ],
+          "balances": [
+            700,
+            800
+          ],
+          "events": [
+            [
+              "click",
+              "A",
+              ""
+            ],
+            [
+              "click",
+              "INPUT",
+              "blue"
+            ],
+            [
+              "input",
+              "INPUT",
+              "blue"
+            ],
+            [
+              "click",
+              "BUTTON",
+              ""
+            ],
+            [
+              "submit",
+              "FORM",
+              ""
+            ],
+            [
+              "click",
+              "INPUT",
+              ""
+            ],
+            [
+              "input",
+              "INPUT",
+              "s"
+            ],
+            [
+              "input",
+              "INPUT",
+              "sq"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squ"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squa"
+            ],
+            [
+              "input",
+              "INPUT",
+              "squar"
+            ],
+            [
+              "input",
+              "INPUT",
+              "square"
+            ],
+            [
+              "click",
+              "BUTTON",
+              ""
+            ],
+            [
+              "submit",
+              "FORM",
+              ""
+            ]
+          ],
+          "receipt_present": true
+        },
+        "ledger": [
+          700,
+          800
+        ],
+        "state": "complete",
+        "reason": null
+      },
+      "summary": {
+        "port": 3014,
+        "simulated": true,
+        "read_only": false,
+        "event": "summary",
+        "attempt": 1,
+        "provider": "openai-compatible",
+        "model": "qwen4-35b-a3b-uncensored-nvfp4",
+        "questions_total": 2,
+        "questions_answered": 2,
+        "manual_actions": 0,
+        "progressions": 2,
+        "time_to_first_answer": 2.894,
+        "avg_time_per_question": 3.412,
+        "final_state": "complete",
+        "completion_confirmed": true,
+        "opening_balance_usd": 7,
+        "closing_balance_usd": 8,
+        "credit_verified": true,
+        "credit_usd": 1,
+        "target_reached": false,
+        "stuck_question_index": null,
+        "stuck_screenshot": null,
+        "quit_reason": null,
+        "total_time": 6.824
+      },
+      "marker": {
+        "version": 2,
+        "type": "survey_completed",
+        "status": "completed",
+        "port": 3014,
+        "ts": "2026-12-16T22:05:17.846Z",
+        "date": "2026-12-16",
+        "earned_usd": null,
+        "simulated": true
+      },
+      "actions": [
+        "ACTION: inspect | TARGET: session",
+        "ACTION: inspect | TARGET: connect",
+        "ACTION: inspect | TARGET: browser_tabs",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > a:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > fieldset:nth-of-type(1) > label:nth-of-type(1) > input:nth-of-type(1)",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: #shape",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: inspect | TARGET: submission_confirmation",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: inspect | TARGET: balance"
+      ]
+    }
+  ],
+  "publication_note": "Historical fixture evidence. Local paths, identifiers and model response text omitted. Source hashes describe the files used on the recorded date."
+}

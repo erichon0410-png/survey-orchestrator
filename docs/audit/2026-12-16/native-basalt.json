@@ -1,0 +1,311 @@
+{
+  "date": "2026-12-16",
+  "scope": "Basalt inference, local Chromium via Playwright BiDi bridge, disposable HTTP site and test balances. Logical port numbers only.",
+  "sha256": {
+    "tests/native_basalt_e2e.mjs": "4a79440b1f94c198a1a47900b7b0c15c0cb2c796b4e29126583a2238e644fd14",
+    "tests/lib/browser_viewer.mjs": "0413e2aafca88daa282216de1509c88ae59158c903c8e475d652a5c6698ab74f",
+    "scripts/native_agent.mjs": "136ee4cf2fba639db33e22c01c29bd0e6e7d46de57f5d8084df44183219f21d1",
+    "scripts/native_ai_provider.mjs": "752f242b23606da39360bb61e90df7ec4e3c96f13820154b10538aec75f33039",
+    "scripts/profile.mjs": "a6269edba85fabba132289d982f4220e7961065a6703e5dc113b788265c2a295"
+  },
+  "test_output": [
+    "✔ native Qwen browser submission on 3014, award 100 (6724.805791ms)",
+    "✔ native Qwen browser submission on 3013, award 0 (26693.169ms)",
+    "ℹ tests 2",
+    "ℹ suites 0",
+    "ℹ pass 2",
+    "ℹ fail 0",
+    "ℹ cancelled 0",
+    "ℹ skipped 0",
+    "ℹ todo 0",
+    "ℹ duration_ms 33603.165041"
+  ],
+  "npm_test": [
+    "ℹ tests 436",
+    "ℹ suites 7",
+    "ℹ pass 436",
+    "ℹ fail 0",
+    "ℹ cancelled 0",
+    "ℹ skipped 0",
+    "ℹ todo 0",
+    "ℹ duration_ms 58698.275042"
+  ],
+  "runs": [
+    {
+      "port": 3014,
+      "chromium": "156.0.8078.4",
+      "calls": [
+        {
+          "model": "qwen4-35b-a3b-uncensored-nvfp4",
+          "status": 200,
+          "ms": 601,
+          "tokens": 1187
+        },
+        {
+          "model": "qwen4-35b-a3b-uncensored-nvfp4",
+          "status": 200,
+          "ms": 449,
+          "tokens": 1061
+        }
+      ],
+      "browserEvents": [
+        [
+          "click",
+          "A",
+          ""
+        ],
+        [
+          "click",
+          "INPUT",
+          "blue"
+        ],
+        [
+          "input",
+          "INPUT",
+          "blue"
+        ],
+        [
+          "click",
+          "BUTTON",
+          ""
+        ],
+        [
+          "submit",
+          "FORM",
+          ""
+        ],
+        [
+          "click",
+          "INPUT",
+          ""
+        ],
+        [
+          "input",
+          "INPUT",
+          "s"
+        ],
+        [
+          "input",
+          "INPUT",
+          "sq"
+        ],
+        [
+          "input",
+          "INPUT",
+          "squ"
+        ],
+        [
+          "input",
+          "INPUT",
+          "squa"
+        ],
+        [
+          "input",
+          "INPUT",
+          "squar"
+        ],
+        [
+          "input",
+          "INPUT",
+          "square"
+        ],
+        [
+          "click",
+          "BUTTON",
+          ""
+        ],
+        [
+          "submit",
+          "FORM",
+          ""
+        ]
+      ],
+      "posts": [
+        [
+          "/study/shape",
+          "colour=blue"
+        ],
+        [
+          "/study/submit",
+          "shape=square"
+        ]
+      ],
+      "balances": [
+        700,
+        800
+      ],
+      "ledger": [
+        700,
+        800
+      ],
+      "markers": 1,
+      "actions": [
+        "ACTION: inspect | TARGET: session",
+        "ACTION: inspect | TARGET: connect",
+        "ACTION: inspect | TARGET: browser_tabs",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > a:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > fieldset:nth-of-type(1) > label:nth-of-type(1) > input:nth-of-type(1)",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: #shape",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: inspect | TARGET: submission_confirmation",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: inspect | TARGET: balance"
+      ],
+      "summary": {
+        "state": "complete",
+        "reason": null,
+        "answered": 2,
+        "completion": true,
+        "verified": true,
+        "opening": 7,
+        "closing": 8,
+        "credit": 1
+      },
+      "receipt_present": true
+    },
+    {
+      "port": 3013,
+      "chromium": "156.0.8078.4",
+      "calls": [
+        {
+          "model": "qwen4-35b-a3b-uncensored-nvfp4",
+          "status": 200,
+          "ms": 554,
+          "tokens": 1243
+        },
+        {
+          "model": "qwen4-35b-a3b-uncensored-nvfp4",
+          "status": 200,
+          "ms": 447,
+          "tokens": 1058
+        }
+      ],
+      "browserEvents": [
+        [
+          "click",
+          "A",
+          ""
+        ],
+        [
+          "click",
+          "INPUT",
+          "blue"
+        ],
+        [
+          "input",
+          "INPUT",
+          "blue"
+        ],
+        [
+          "click",
+          "BUTTON",
+          ""
+        ],
+        [
+          "submit",
+          "FORM",
+          ""
+        ],
+        [
+          "click",
+          "INPUT",
+          ""
+        ],
+        [
+          "input",
+          "INPUT",
+          "s"
+        ],
+        [
+          "input",
+          "INPUT",
+          "sq"
+        ],
+        [
+          "input",
+          "INPUT",
+          "squ"
+        ],
+        [
+          "input",
+          "INPUT",
+          "squa"
+        ],
+        [
+          "input",
+          "INPUT",
+          "squar"
+        ],
+        [
+          "input",
+          "INPUT",
+          "square"
+        ],
+        [
+          "click",
+          "BUTTON",
+          ""
+        ],
+        [
+          "submit",
+          "FORM",
+          ""
+        ]
+      ],
+      "posts": [
+        [
+          "/study/shape",
+          "colour=blue"
+        ],
+        [
+          "/study/submit",
+          "shape=square"
+        ]
+      ],
+      "balances": [
+        700,
+        700
+      ],
+      "ledger": [
+        700
+      ],
+      "markers": 1,
+      "actions": [
+        "ACTION: inspect | TARGET: session",
+        "ACTION: inspect | TARGET: connect",
+        "ACTION: inspect | TARGET: browser_tabs",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > a:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > fieldset:nth-of-type(1) > label:nth-of-type(1) > input:nth-of-type(1)",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: answer | TARGET: #shape",
+        "ACTION: click | TARGET: html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)",
+        "ACTION: inspect | TARGET: form",
+        "ACTION: inspect | TARGET: submission_confirmation",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: inspect | TARGET: balance",
+        "ACTION: inspect | TARGET: balance"
+      ],
+      "summary": {
+        "state": "complete",
+        "reason": null,
+        "answered": 2,
+        "completion": true,
+        "verified": false,
+        "opening": 7,
+        "closing": 7,
+        "credit": null
+      },
+      "receipt_present": true
+    }
+  ],
+  "publication_note": "Historical fixture evidence. Local paths, identifiers and model response text omitted. Source hashes describe the files used on the recorded date."
+}
