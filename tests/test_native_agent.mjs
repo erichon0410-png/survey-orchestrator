@@ -1401,12 +1401,12 @@ test("startup keeps active partner tab ahead of portal callback screenout tab", 
     if (req.url.startsWith("/callback/survey")) {
       return res.end("Sorry, you didn't meet the survey's quality requirements.");
     }
-    res.end('<div class="survey-card">5 min · 50 pts · Start Survey</div>');
+    res.end('<button class="survey-card">5 min · 50 pts · Start Survey</button>');
   });
   const partnerSrv = http.createServer(async (req, res) => {
     for await (const _ of req) {}
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    if (req.url === "/study") {
+    if (req.url === "/survey/selfserve/study") {
       return res.end(`<main><fieldset><legend>What is your gender?</legend>
         <label><input type="radio" name="g" value="female">Female</label>
         <label><input type="radio" name="g" value="male">Male</label>
@@ -1417,7 +1417,7 @@ test("startup keeps active partner tab ahead of portal callback screenout tab", 
   const portalOrigin = await listen(portalSrv, t);
   const partnerOrigin = await listen(partnerSrv, t);
   const sess = await setupRealBrowserViewer(t, 3013, `${portalOrigin}/surveys`, [
-    { id: "study", url: `${partnerOrigin}/study` },
+    { id: "study", url: `${partnerOrigin}/survey/selfserve/study` },
     { id: "callback", url: `${portalOrigin}/callback/survey?survey-status=9&survey-id=1` },
   ]);
   const dataDir = fs.mkdtempSync(path.join(dataRoot, "cb-ignore-"));
@@ -1431,13 +1431,20 @@ test("startup keeps active partner tab ahead of portal callback screenout tab", 
     provider: "openai-compatible",
     model: "test-model",
     emit: () => {},
-    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_AUTHORIZED_DOMAINS_3013: "127.0.0.1", SURVEY_DATA_DIR: dataDir },
+    env: {
+      ...process.env,
+      SURVEY_AI_BASE_URL: "http://127.0.0.1:8080",
+      SURVEY_AUTHORIZED_PARTNER_HOSTS_3013: "127.0.0.1",
+      SURVEY_AUTHORIZED_DOMAINS_3013: "127.0.0.1",
+      SURVEY_DATA_DIR: dataDir,
+    },
     aiFetchFn: async (_url, init) => {
       const prompt = JSON.parse(init.body).messages[1].content;
       const snap = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
-      const gid = snap.questionGroups[0].questionGroupId;
+      const group = snap.questionGroups[0];
+      const optionId = group.options.find(o => o.label === "Female").optionId;
       return Response.json({
-        choices: [{ message: { content: JSON.stringify({ action: "answer_and_advance", answers: [{ questionGroupId: gid, value: "Female" }] }) } }],
+        choices: [{ message: { content: JSON.stringify({ action: "answer_and_advance", answers: [{ questionGroupId: group.questionGroupId, answer: { type: "single", optionId } }] }) } }],
       });
     },
   }), { dir: logs, list: () => [] });
@@ -1485,4 +1492,609 @@ test("dashboard apology modal Try This Survey clears intermediate query reload a
   assert.equal(summary.final_state, "quit_early", JSON.stringify(summary));
   assert.equal(summary.quit_reason, "screenout_disqualification");
   assert.ok(clicks.some(c => /tryBtn/.test(c)), `expected click on Try This Survey (#tryBtn), got ${JSON.stringify(clicks)}`);
+});
+
+test("post-advance redirect chain crosses intermediate shells instead of quitting on a missing Next", async t => {
+  const submissions = [];
+  const surveyServer = http.createServer((req, res) => {
+    const html = content => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><head><title>Portal</title></head><body>${content}</body></html>`);
+    };
+    if (req.url === "/sb/surveys") {
+      return html(`<main><h1>Available Surveys</h1><button id="card" onclick="location.href='/sb/prescreener'">10 min · 100 SB</button></main>`);
+    }
+    // No forward button at all: the redirect hop is the only way off this page.
+    if (req.url === "/sb/prescreener") {
+      return html(`
+        <main>
+          <fieldset><legend>Do you use these products?</legend>
+            <label><input type="radio" name="use" value="yes">Yes</label>
+            <label><input type="radio" name="use" value="no">No</label>
+          </fieldset>
+          <script>setTimeout(() => location.href='/sb/hop', 1800)</script>
+        </main>
+      `);
+    }
+    if (req.url === "/sb/hop") {
+      return html(`<script>setTimeout(() => location.href='/sb/partner', 800)</script>`);
+    }
+    if (req.url === "/sb/partner") {
+      return html(`
+        <main>
+          <form method="POST" action="/sb/submit">
+            <fieldset><legend>How often do you buy?</legend>
+              <label><input type="radio" name="freq" value="w">Weekly</label>
+              <label><input type="radio" name="freq" value="m">Monthly</label>
+            </fieldset>
+            <button type="submit" id="submit">Submit Survey</button>
+          </form>
+        </main>
+      `);
+    }
+    if (req.method === "POST" && req.url === "/sb/submit") {
+      submissions.push(req.url);
+      return html(`<main><h1>Thank you for completing the survey!</h1></main>`);
+    }
+    res.writeHead(404);
+    res.end("Not found");
+  });
+  const surveyOrigin = await listen(surveyServer, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, `${surveyOrigin}/sb/surveys`);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "sb-redirect-hop-"));
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    targetUsd: 1,
+    provider: "openai-compatible",
+    model: "test-model",
+    siteUrl: `${surveyOrigin}/sb/surveys`,
+    authorized: true,
+    dataDir,
+    ...viewer,
+    paceActions: false,
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snap = JSON.parse(prompt.match(/<untrusted_page_data>\n([\s\S]*)\n<\/untrusted_page_data>/)[1]);
+      const group = snap.questionGroups[0];
+      const optionId = group.options[0].optionId;
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify({ action: "answer_and_advance", answers: [{ questionGroupId: group.questionGroupId, answer: { type: "single", optionId } }] }) } }],
+      });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.equal(submissions.length, 1, JSON.stringify(submissions));
+});
+
+test("moving layout: selections survive scroll and re-render, next decision uses fresh references, no stale clicks", async t => {
+  const srv = http.createServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    if (req.url === "/question") {
+      return res.end(`<!doctype html><html><body>
+        <style>
+          #list { height: 240px; overflow-y: auto; position: relative; }
+          .row { height: 260px; }
+          .opts span { display: inline-block; padding: 10px 14px; cursor: pointer; background: rgb(238,238,238); color: rgb(17,17,17); }
+          .picked { background: rgb(10,80,160); color: rgb(255,255,255); }
+        </style>
+        <div id="err"></div>
+        <div id="list">
+          ${[1, 2, 3, 4, 5, 6].map(r => `<div class="row" data-row="${r}"><p>Question ${r}</p><div class="opts">
+            <span data-l="A">A</span><span data-l="B">B</span><span data-l="C">C</span>
+          </div></div>`).join("")}
+        </div>
+        <button id="cont">Continue</button>
+        <script>
+          window.clickLog = [];
+          let gen = 0;
+          const onPick = e => {
+            const span = e.target;
+            const row = span.closest('.row');
+            clickLog.push(row.dataset.row + ':' + span.dataset.l);
+            row.querySelectorAll('.opts span').forEach(s => s.classList.toggle('picked', s === span));
+            document.getElementById('list').scrollTop = row.offsetTop;
+            setTimeout(() => {
+              const picked = [...row.querySelectorAll('.opts span')].find(s => s.classList.contains('picked'));
+              const opts = row.querySelector('.opts');
+              opts.innerHTML = '';
+              for (const l of ['A', 'B', 'C']) {
+                const s = document.createElement('span');
+                s.dataset.l = l; s.dataset.gen = ++gen; s.textContent = l;
+                if (picked && picked.dataset.l === l) s.classList.add('picked');
+                s.addEventListener('click', onPick);
+                opts.appendChild(s);
+              }
+            }, 120);
+          };
+          document.querySelectorAll('.opts span').forEach(s => s.addEventListener('click', onPick));
+          document.getElementById('cont').addEventListener('click', () => {
+            if (document.querySelectorAll('#list .picked').length < 6) {
+              document.getElementById('err').textContent = 'Please select an answer for every row.';
+              return;
+            }
+            location.href = '/done';
+          });
+        </script>
+      </body></html>`);
+    }
+    if (req.url === "/done") {
+      return res.end(`<!doctype html><html><body>
+        <main><p>Ready to finish.</p><button id="sub" type="button">Submit</button></main>
+        <script>document.getElementById('sub').onclick = () => { document.body.innerHTML = '<h1>Thank you for completing this survey.</h1>'; };</script>
+      </body></html>`);
+    }
+    res.end("404");
+  });
+  const origin = await listen(srv, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, `${origin}/question`);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "moving-layout-"));
+  const labels = ["A", "B", "C"];
+  let sawScrolled = false;
+  let aiStep = 0;
+  let clickLog = null;
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    siteUrl: `${origin}/surveys`,
+    authorized: true,
+    dataDir,
+    ...viewer,
+    paceActions: false,
+    provider: "openai-compatible",
+    model: "test-model",
+    emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snap = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
+      const step = aiStep++;
+      if (step && snap.recentActions?.length) {
+        const last = snap.recentActions.at(-1);
+        assert.match(last.outcome, /selected/, `expected prior pick recorded as selected, got ${JSON.stringify(last)}`);
+      }
+      if (snap.recentActions?.some(a => /^[ABC]$/.test(a.label || "") && /Question [1-6]/.test(a.context || "") && a.scrolled)) sawScrolled = true;
+      if (step < 7) {
+        const selectedSoFar = (snap.actionControls || []).filter(c => /Question [1-6]/.test(c.context || "") && c.selected).length;
+        assert.equal(selectedSoFar, step, `expected ${step} surviving selections, snapshot has ${selectedSoFar}`);
+      }
+      if (step === 6) clickLog = await viewer.page.evaluate(() => window.clickLog);
+      const label = step < 6 ? labels[step % 3] : (step === 6 ? "Continue" : "Submit");
+      const target = (snap.actionControls || []).find(c => c.label === label &&
+        (step < 6 ? new RegExp(`Question ${step + 1}`).test(c.context || "") : true));
+      assert.ok(target, `missing target for step ${step} (${label}) in ${JSON.stringify(snap.actionControls)}`);
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "click_control", controlId: target.ref, answers: [] }) } }] });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.ok(sawScrolled, "expected an off-screen pick to report scrolled: true");
+  assert.deepEqual(clickLog, ["1:A", "2:B", "3:C", "4:A", "5:B", "6:C"],
+    `expected every click to land on its fresh target, got ${JSON.stringify(clickLog)}`);
+});
+
+test("feedback loop carries changed-layout, changed-selection and ineffective-click outcomes to the model", async t => {
+  const srv = http.createServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    if (req.url === "/question") {
+      return res.end(`<!doctype html><html><body>
+        <style>span { display: inline-block; padding: 8px 12px; cursor: pointer; background: rgb(238,238,238); color: rgb(17,17,17); }
+          .picked { background: rgb(10,80,160); color: rgb(255,255,255); }</style>
+        <div id="gone"><span id="xs">Xopt</span></div>
+        <div id="pair"><span class="tog">Yes</span><span class="tog">No</span></div>
+        <div id="dead"><span id="zs">Zopt</span></div>
+        <button id="cont">Continue</button>
+        <button id="next">Next</button>
+        <script>
+          document.getElementById('xs').addEventListener('click', e => e.target.remove());
+          document.querySelectorAll('.tog').forEach(el => el.addEventListener('click', e => {
+            el.parentElement.querySelectorAll('.tog').forEach(s => s.classList.toggle('picked', s === e.target));
+          }));
+          document.getElementById('cont').addEventListener('click', () => {});
+          document.getElementById('next').addEventListener('click', () => { location.href = '/done'; });
+        </script>
+      </body></html>`);
+    }
+    if (req.url === "/done") {
+      return res.end(`<!doctype html><html><body>
+        <main><p>Ready to finish.</p><button id="sub" type="button">Submit</button></main>
+        <script>document.getElementById('sub').onclick = () => { document.body.innerHTML = '<h1>Thank you for completing this survey.</h1>'; };</script>
+      </body></html>`);
+    }
+    res.end("404");
+  });
+  const origin = await listen(srv, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, `${origin}/question`);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "feedback-outcomes-"));
+  const plan = ["Xopt", "Yes", "No", "Zopt", "Continue", "Next", "Submit"];
+  const seen = { layout: false, selection: false, ineffective: false, noAdvance: false };
+  let idx = 0;
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    siteUrl: `${origin}/surveys`,
+    authorized: true,
+    dataDir,
+    ...viewer,
+    paceActions: false,
+    provider: "openai-compatible",
+    model: "test-model",
+    emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snap = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
+      for (const a of snap.recentActions || []) {
+        if (a.label === "Xopt" && a.outcome === "layout changed") seen.layout = true;
+        if (a.label === "No" && /earlier selection\(s\) lost/.test(a.outcome || "")) seen.selection = true;
+        if (a.label === "Zopt" && /no selection change observed/.test(a.outcome || "")) seen.ineffective = true;
+        if (a.label === "Continue" && /did not advance/.test(a.outcome || "")) seen.noAdvance = true;
+      }
+      const label = plan[idx++];
+      const target = (snap.actionControls || []).find(c => c.label === label);
+      assert.ok(target, `missing target ${label} in ${JSON.stringify(snap.actionControls)}`);
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "click_control", controlId: target.ref, answers: [] }) } }] });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.deepEqual(seen, { layout: true, selection: true, ineffective: true, noAdvance: true },
+    "expected all four outcome kinds to reach the model via recentActions");
+});
+
+// T3.1 — Repeated controls whose only feedback is a visual style change. Every option in the row
+// carries a UNIQUE base style, so markOutliers (which needs a dominant peer group) can never fire;
+// selection must be reported purely from the before/after visualKey diff. Toggling the same option
+// back off must be reported as a deselection, not silently dropped.
+test("visual-only selection feedback works with no outlier group and reports a reverted toggle", async t => {
+  const srv = http.createServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    if (req.url === "/question") {
+      return res.end(`<!doctype html><html><body>
+        <style>
+          .opt { display:inline-block; padding:12px 16px; cursor:pointer; }
+          .opt.act { background: rgb(10,80,160) !important; color: rgb(255,255,255); }
+        </style>
+        <div id="row" style="display:flex;gap:8px">
+          <span class="opt" style="background:rgb(250,230,230)">A</span>
+          <span class="opt" style="background:rgb(230,250,230)">B</span>
+          <span class="opt" style="background:rgb(230,230,250)">C</span>
+        </div>
+        <button id="cont">Continue</button>
+        <script>
+          document.querySelectorAll('.opt').forEach(el => el.addEventListener('click', () => {
+            el.classList.toggle('act');
+          }));
+          document.getElementById('cont').addEventListener('click', () => { location.href = '/done'; });
+        </script>
+      </body></html>`);
+    }
+    if (req.url === "/done") {
+      return res.end(`<!doctype html><html><body>
+        <main><p>Ready to finish.</p><button id="sub" type="button">Submit</button></main>
+        <script>document.getElementById('sub').onclick = () => { document.body.innerHTML = '<h1>Thank you for completing this survey.</h1>'; };</script>
+      </body></html>`);
+    }
+    res.end("404");
+  });
+  const origin = await listen(srv, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, `${origin}/question`);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "visual-only-"));
+  // Plan: pick A (style change), toggle A off (revert), pick B, advance, submit.
+  const plan = ["A", "A", "B", "Continue", "Submit"];
+  let idx = 0;
+  let sawStyleSelect = false;
+  let sawRevertDeselect = false;
+  let sawNoFalsePositive = false;
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    siteUrl: `${origin}/surveys`,
+    authorized: true,
+    dataDir,
+    ...viewer,
+    paceActions: false,
+    provider: "openai-compatible",
+    model: "test-model",
+    emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snap = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
+      const step = idx++;
+      if (step === 1) {
+        // After the first A click: visual-style selection must be reported, siblings untouched.
+        const a = (snap.recentActions || []).find(r => r.label === "A");
+        if (a && /selected \(visual style changed\)/.test(a.outcome || "")) sawStyleSelect = true;
+        const siblings = (snap.actionControls || []).filter(c => (c.label === "B" || c.label === "C") && c.selected);
+        if (siblings.length === 0) sawNoFalsePositive = true;
+      }
+      if (step === 2) {
+        // After toggling A back off: the revert must reach the model as a deselection.
+        const a = (snap.recentActions || []).find(r => r.label === "A" && /deselect/i.test(r.outcome || ""));
+        if (a) sawRevertDeselect = true;
+      }
+      const label = plan[step];
+      const target = (snap.actionControls || []).find(c => c.label === label);
+      assert.ok(target, `missing target ${label} at step ${step} in ${JSON.stringify(snap.actionControls)}`);
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "click_control", controlId: target.ref, answers: [] }) } }] });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.ok(sawStyleSelect, "expected A's style-only selection reported as 'selected (visual style changed)'");
+  assert.ok(sawNoFalsePositive, "expected B/C not marked selected when no outlier group exists");
+  assert.ok(sawRevertDeselect, "expected toggling A back off reported as a deselection");
+});
+
+// T3.2 — A synthetic layout with more adaptive candidates than the 100-item prompt budget. The
+// prioritization must keep every on-screen unanswered row visible, surface adaptiveSummary for the
+// truncated tail, and still let the model reach an off-screen unanswered row.
+test("over-100-candidate layout keeps on-screen unanswered rows visible and summarizes the capped tail", async t => {
+  const srv = http.createServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    if (req.url === "/question") {
+      const rows = Array.from({ length: 22 }, (_, r) => {
+        const n = r + 1;
+        const opts = Array.from({ length: 5 }, (_, c) => {
+          const picked = r < 3 && c === 0 ? " picked" : "";
+          return `<span class="ch${picked}">${c + 1}</span>`;
+        }).join("");
+        return `<div class="row" style="height:80px"><p>Question ${n}</p><div class="opts">${opts}</div></div>`;
+      }).join("");
+      return res.end(`<!doctype html><html><body>
+        <style>
+          .opts span { display:inline-block; padding:8px 12px; cursor:pointer; background:rgb(238,238,238); color:rgb(17,17,17); }
+          .picked { background:rgb(10,80,160); color:rgb(255,255,255); }
+        </style>
+        ${rows}
+        <button id="cont">Continue</button>
+        <script>document.getElementById('cont').addEventListener('click', () => { location.href = '/done'; });</script>
+      </body></html>`);
+    }
+    if (req.url === "/done") {
+      return res.end(`<!doctype html><html><body>
+        <main><p>Ready to finish.</p><button id="sub" type="button">Submit</button></main>
+        <script>document.getElementById('sub').onclick = () => { document.body.innerHTML = '<h1>Thank you for completing this survey.</h1>'; };</script>
+      </body></html>`);
+    }
+    res.end("404");
+  });
+  const origin = await listen(srv, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, `${origin}/question`);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "over-cap-"));
+  let sawSummary = false;
+  let sawOnScreenRow8 = false;
+  let sawOffScreenRow18 = false;
+  let sawOffScreenFlag = false;
+  let idx = 0;
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    siteUrl: `${origin}/surveys`,
+    authorized: true,
+    dataDir,
+    ...viewer,
+    paceActions: false,
+    provider: "openai-compatible",
+    model: "test-model",
+    emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snap = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
+      const step = idx++;
+      if (step === 0) {
+        if (snap.adaptiveSummary && snap.adaptiveSummary.total > snap.adaptiveSummary.shown) sawSummary = true;
+        // Row 8 is on-screen and unanswered: its options must survive the cap.
+        const r8 = (snap.actionControls || []).find(c => /Question 8/.test(c.context || "") && c.label === "3");
+        if (r8) sawOnScreenRow8 = true;
+        // Row 18 is off-screen and unanswered: it must still be reachable.
+        const r18 = (snap.actionControls || []).find(c => /Question 18/.test(c.context || "") && c.label === "3");
+        if (r18) { sawOffScreenRow18 = true; if (r18.onScreen === false) sawOffScreenFlag = true; }
+      }
+      const label = step === 0 ? "3" : (step === 1 ? "Continue" : "Submit");
+      const ctx = step === 0 ? /Question 18/ : null;
+      const target = (snap.actionControls || []).find(c => c.label === label && (!ctx || ctx.test(c.context || "")));
+      assert.ok(target, `missing target (${label}) at step ${step}`);
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "click_control", controlId: target.ref, answers: [] }) } }] });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.ok(sawSummary, "expected adaptiveSummary when adaptive candidates exceed the budget");
+  assert.ok(sawOnScreenRow8, "expected an on-screen unanswered row to survive the 100-item cap");
+  assert.ok(sawOffScreenRow18, "expected an off-screen unanswered row to remain reachable under the cap");
+  assert.ok(sawOffScreenFlag, "expected the off-screen row to be flagged onScreen:false");
+});
+
+// T3.3 — Validation outcomes must reach the model on both a fresh-error page (banner appears only
+// after a failed Continue) and a pre-existing-banner page (banner already present on first prompt).
+test("validation errors reach the model on fresh-error and pre-existing-banner pages", async t => {
+  const banner = `<div id="err" class="error">Please select an answer for every row.</div>`;
+  const form = (withBanner) => `<!doctype html><html><body>
+    ${withBanner ? banner : `<div id="err" class="error" style="display:none">Please select an answer for every row.</div>`}
+    <fieldset><legend>Do you own a pet?</legend>
+      <label><input type="radio" name="sat" value="yes">Yes</label>
+      <label><input type="radio" name="sat" value="no">No</label>
+    </fieldset>
+    <button id="cont">Continue</button>
+    <script>
+      document.getElementById('cont').addEventListener('click', () => {
+        const answered = document.querySelector('input[name=sat]:checked');
+        if (!answered) { document.getElementById('err').style.display = ''; return; }
+        location.href = '/done';
+      });
+    </script>
+  </body></html>`;
+  const srv = http.createServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    if (req.url === "/question") return res.end(form(false));
+    if (req.url === "/prebanner") return res.end(form(true));
+    if (req.url === "/done") {
+      return res.end(`<!doctype html><html><body>
+        <main><p>Ready to finish.</p><button id="sub" type="button">Submit</button></main>
+        <script>document.getElementById('sub').onclick = () => { document.body.innerHTML = '<h1>Thank you for completing this survey.</h1>'; };</script>
+      </body></html>`);
+    }
+    res.end("404");
+  });
+  const origin = await listen(srv, t);
+
+  // Run 1 — fresh error: Continue raises the banner; the next prompt must carry both the
+  // "validation error shown; page did not advance" outcome and the validation-feedback line.
+  const viewer1 = await setupRealBrowserViewer(t, 3014, `${origin}/question`);
+  const dataDir1 = fs.mkdtempSync(path.join(dataRoot, "val-fresh-"));
+  let freshSawRecent = false;
+  let freshSawFeedback = false;
+  let fIdx = 0;
+  const sum1 = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    siteUrl: `${origin}/surveys`,
+    authorized: true,
+    dataDir: dataDir1,
+    ...viewer1,
+    paceActions: false,
+    provider: "openai-compatible",
+    model: "test-model",
+    emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir1 },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snap = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
+      const step = fIdx++;
+      if (step === 1) {
+        if ((snap.recentActions || []).some(a => a.label === "Continue" && /validation error shown; page did not advance/.test(a.outcome || ""))) freshSawRecent = true;
+        if (/Previous validation feedback on this page:/.test(prompt)) freshSawFeedback = true;
+      }
+      if (step === 0) {
+        const cont = (snap.actionControls || []).find(c => c.label === "Continue");
+        assert.ok(cont, "expected Continue on fresh page");
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "click_control", controlId: cont.ref, answers: [] }) } }] });
+      }
+      if (snap.questionGroups?.length) {
+        const group = snap.questionGroups[0];
+        const optionId = group.options.find(o => o.label === "Yes").optionId;
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "answer_and_advance", answers: [{ questionGroupId: group.questionGroupId, answer: { type: "single", optionId } }] }) } }] });
+      }
+      const submit = (snap.actionControls || []).find(c => c.label === "Submit");
+      assert.ok(submit, "expected Submit on done page");
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "click_control", controlId: submit.ref, answers: [] }) } }] });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(sum1.final_state, "complete", JSON.stringify(sum1));
+  assert.ok(freshSawRecent, "expected fresh-error Continue outcome in recentActions");
+  assert.ok(freshSawFeedback, "expected validation-feedback line in the next prompt after a fresh error");
+
+  // Run 2 — pre-existing banner: the very first prompt must already carry the validation feedback.
+  const viewer2 = await setupRealBrowserViewer(t, 3014, `${origin}/prebanner`);
+  const dataDir2 = fs.mkdtempSync(path.join(dataRoot, "val-pre-"));
+  let preSawFeedback = false;
+  let pIdx = 0;
+  const sum2 = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    siteUrl: `${origin}/surveys`,
+    authorized: true,
+    dataDir: dataDir2,
+    ...viewer2,
+    paceActions: false,
+    provider: "openai-compatible",
+    model: "test-model",
+    emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir2 },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snap = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
+      const step = pIdx++;
+      if (step === 0 && /Previous validation feedback on this page:/.test(prompt)) preSawFeedback = true;
+      if (snap.questionGroups?.length) {
+        const group = snap.questionGroups[0];
+        const optionId = group.options.find(o => o.label === "Yes").optionId;
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "answer_and_advance", answers: [{ questionGroupId: group.questionGroupId, answer: { type: "single", optionId } }] }) } }] });
+      }
+      const submit = (snap.actionControls || []).find(c => c.label === "Submit");
+      assert.ok(submit, "expected Submit on done page");
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "click_control", controlId: submit.ref, answers: [] }) } }] });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(sum2.final_state, "complete", JSON.stringify(sum2));
+  assert.ok(preSawFeedback, "expected validation-feedback line on the first prompt of a pre-existing-banner page");
+});
+
+// T3.4 — Input-context sufficiency on an unfamiliar layout: identical button labels across stacked
+// cards, distinguished only by nearby text. The per-candidate payload (context, label, selection
+// evidence, viewport status) must let the model pick the right card's control with no extra hints.
+test("per-candidate payload picks the right control on an unfamiliar card layout", async t => {
+  const srv = http.createServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    if (req.url === "/question") {
+      const cards = Array.from({ length: 5 }, (_, i) => {
+        const n = i + 1;
+        return `<div class="card" style="height:200px"><h3>Card ${n} title</h3>
+          <div class="controls"><span class="keep">Keep</span> <span class="drop">Discard</span></div></div>`;
+      }).join("");
+      return res.end(`<!doctype html><html><body>
+        <style>.card { border:1px solid #ccc; } .keep, .drop { cursor:pointer; padding:8px 12px; }</style>
+        ${cards}
+        <button id="cont">Continue</button>
+        <script>
+          document.querySelectorAll('.keep').forEach(b => b.addEventListener('click', () => {
+            b.setAttribute('aria-pressed', 'true');
+          }));
+          document.getElementById('cont').addEventListener('click', () => { location.href = '/done'; });
+        </script>
+      </body></html>`);
+    }
+    if (req.url === "/done") {
+      return res.end(`<!doctype html><html><body>
+        <main><p>Ready to finish.</p><button id="sub" type="button">Submit</button></main>
+        <script>document.getElementById('sub').onclick = () => { document.body.innerHTML = '<h1>Thank you for completing this survey.</h1>'; };</script>
+      </body></html>`);
+    }
+    res.end("404");
+  });
+  const origin = await listen(srv, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, `${origin}/question`);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "card-payload-"));
+  let sawContextPick = false;
+  let sawOffScreenCard = false;
+  let sawSelectionEvidence = false;
+  let idx = 0;
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    siteUrl: `${origin}/surveys`,
+    authorized: true,
+    dataDir,
+    ...viewer,
+    paceActions: false,
+    provider: "openai-compatible",
+    model: "test-model",
+    emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snap = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
+      const step = idx++;
+      if (step === 0) {
+        // Card 5 sits below the fold; its control must still be present and flagged off-screen.
+        const c5 = (snap.actionControls || []).find(c => c.label === "Keep" && /Card 5 title/.test(c.context || ""));
+        if (c5 && c5.onScreen === false) sawOffScreenCard = true;
+        const target = (snap.actionControls || []).find(c => c.label === "Keep" && /Card 3 title/.test(c.context || ""));
+        assert.ok(target, "expected Card 3 Keep by nearby text");
+        if (/Card 3 title/.test(target.context || "")) sawContextPick = true;
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "click_control", controlId: target.ref, answers: [] }) } }] });
+      }
+      if (step === 1) {
+        // After the click, Card 3's Keep must show selection evidence (aria-pressed).
+        const kept = (snap.actionControls || []).find(c => c.label === "Keep" && /Card 3 title/.test(c.context || ""));
+        if (kept?.selected) sawSelectionEvidence = true;
+      }
+      const label = step === 1 ? "Continue" : "Submit";
+      const target = (snap.actionControls || []).find(c => c.label === label);
+      assert.ok(target, `missing ${label} at step ${step}`);
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "click_control", controlId: target.ref, answers: [] }) } }] });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.ok(sawContextPick, "expected the model to pick Card 3 Keep via nearby-text context");
+  assert.ok(sawOffScreenCard, "expected the below-the-fold card's control present with onScreen:false");
+  assert.ok(sawSelectionEvidence, "expected the clicked card to carry selection evidence in the next prompt");
 });

@@ -163,7 +163,7 @@ async function harvestTab(bidi, rootContextId, { signal, maxAttempts = 2, explor
   return raw;
 }
 
-async function waitPageTransition(bidi, rootContextId, formContextId, beforeSig, beforeUrl, signal, waitFn, beforeIds, siteConfig) {
+async function waitPageTransition(bidi, rootContextId, formContextId, beforeSig, beforeUrl, signal, waitFn, beforeIds, siteConfig, { hadValidationBefore = false, controlSelector = null } = {}) {
   const delays = [120, 250, 500, 900];
   for (let i = 0; i < delays.length + 2; i++) {
     const ms = i < delays.length ? delays[i] : 600;
@@ -175,15 +175,24 @@ async function waitPageTransition(bidi, rootContextId, formContextId, beforeSig,
         (!t.originalOpener && isSurveyPage(t, siteConfig))));
     if (opened.length === 1) return { transitioned: true, popup: opened[0] };
     const pendingPopup = allPages.some(t => !beforeIds.has(t.context) && (!t.url || t.url === "about:blank"));
-    if (i >= delays.length && !pendingPopup) break;
+    const pendingBtn = controlSelector
+      ? await bidi.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(controlSelector)}); return !!(el && (el.disabled || el.getAttribute("aria-disabled") === "true")); })()`, formContextId).catch(() => false)
+      : false;
+    if (i >= delays.length && !pendingPopup && !pendingBtn) break;
     const scan = await scanPageForUnanswered(bidi, formContextId).catch(() => null);
     const currentUrl = await bidi.evaluate("location.href", rootContextId).catch(() => beforeUrl);
     const bodySnap = await bidi.evaluate("document.body?.innerText?.slice(0, 1200) || ''", rootContextId).catch(() => "");
     const quickState = classifyPageState({ controls: [] }, { url: currentUrl, bodyText: bodySnap });
+    if (quickState.category === "validation_error" && (!currentUrl || currentUrl === beforeUrl)) {
+      if (!pendingBtn && (!hadValidationBefore || i >= delays.length - 1)) {
+        return { transitioned: false, validationHold: true, scan, currentUrl, quickState };
+      }
+      continue;
+    }
     if (quickState.stop || (currentUrl && currentUrl !== beforeUrl) || (scan?.sig && scan.sig !== beforeSig)) {
       return { transitioned: true, scan, currentUrl, quickState };
     }
-    if (i === delays.length - 1 && !pendingPopup) break;
+    if (i === delays.length - 1 && !pendingPopup && !pendingBtn) break;
   }
   const finalScan = await scanPageForUnanswered(bidi, formContextId).catch(() => null);
   return { transitioned: false, scan: finalScan };
@@ -1230,9 +1239,22 @@ export async function runNativeAgent({
             continue;
           }
           if (!nextBtn || nextBtn.disabled) {
-            row.final_state = "quit_early";
-            row.quit_reason = "next_missing_or_disabled";
-            return;
+            // A redirect chain can leave the page without a forward button while
+            // navigation is in flight. Give it a bounded grace instead of quitting
+            // on the intermediate shell; the main loop re-harvests after.
+            let redirectInFlight = false;
+            for (const delay of [400, 800, 1200, 1600, 2000]) {
+              await wait(delay, activeSignal);
+              const probe = await harvestTab(client, activeRootContext, { signal: activeSignal, maxAttempts: 1 }).catch(() => null);
+              if (!probe) break;
+              if (probe.url !== harvest.url) { redirectInFlight = true; break; }
+            }
+            if (!redirectInFlight) {
+              row.final_state = "quit_early";
+              row.quit_reason = "next_missing_or_disabled";
+              return;
+            }
+            continue;
           }
 
           const nextCtx = nextBtn.sourceContextId || activeRootContext;
@@ -1320,7 +1342,10 @@ export async function runNativeAgent({
             ...(paceActions ? {} : { stepDelayMs: 0, dwellMs: 0, holdMs: 0, settleMs: 0 }),
           });
 
-          const transition = await waitPageTransition(client, activeRootContext, nextCtx, sigBefore, postHarvest.url, activeSignal, wait, beforeClickIds, siteConfig);
+          const transition = await waitPageTransition(client, activeRootContext, nextCtx, sigBefore, postHarvest.url, activeSignal, wait, beforeClickIds, siteConfig, {
+            hadValidationBefore: state.category === "validation_error" || Boolean(scanBefore?.errors?.length || scanBefore?.textHit),
+            controlSelector: nextBtn.selector || null,
+          });
           dialogQuestionUrl = !transition.popup && nextBtn.inDialog && postGroups.length &&
             isDashboardTabUrl(postHarvest.url, siteConfig) ? postHarvest.url : null;
           if (transition.popup) {
@@ -1338,7 +1363,7 @@ export async function runNativeAgent({
             continue;
           }
 
-          remember(nextBtn, "clicked; page did not advance — verify all fields", { frame: nextCtx });
+          remember(nextBtn, transition.validationHold ? "validation error shown; page did not advance — check missing fields" : "clicked; page did not advance — verify all fields", { frame: nextCtx });
           // Bounded recovery when page did not change: max 2 reasoning retries + 1 local reinspection.
           const retries = (retryCounts.get(effectiveSig) || 0) + 1;
           retryCounts.set(effectiveSig, retries);
