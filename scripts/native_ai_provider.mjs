@@ -60,7 +60,8 @@ export function extractActionControls(harvest = {}) {
   const dialogCandidates = candidates.filter(c => c.inDialog);
   const pool = harvest.activeDialogs?.length || dialogCandidates.length ? dialogCandidates : candidates;
   const hasAdaptive = pool.some(c => c.adaptive);
-  const limit = hasAdaptive ? 100 : 25;
+  const ordinaryLimit = 25;
+  const limit = hasAdaptive ? 100 : ordinaryLimit;
   const score = c => (c.isNew ? 4 : 0) + (c.isSubmitOrNext ? 2 : 0) +
     (c.role === "button" || c.tag === "button" || c.tag === "input" ? 1 : 0);
   const sorted = [...pool].sort((a, b) => score(b) - score(a));
@@ -78,7 +79,9 @@ export function extractActionControls(harvest = {}) {
   const restOffScreen = adaptive.filter(c => !c.selected && !c.onScreen && c.context && answeredContexts.has(c.context));
 
   const pickedAdaptive = new Set();
-  const adaptiveCap = Math.max(0, limit - nonAdaptive.length);
+  // Give adaptive controls the remaining slots after the usual button budget.
+  // Return unused slots to ordinary controls on sparse layouts.
+  const adaptiveCap = limit - Math.min(ordinaryLimit, nonAdaptive.length);
   const addItems = (items, maxCount = adaptiveCap) => {
     let added = 0;
     for (const c of items) {
@@ -95,7 +98,7 @@ export function extractActionControls(harvest = {}) {
   addItems(unansweredOffScreen);
   addItems(restOnScreen);
   addItems(restOffScreen);
-  return [...nonAdaptive.slice(0, limit), ...adaptive.filter(c => pickedAdaptive.has(c))];
+  return [...nonAdaptive.slice(0, limit - pickedAdaptive.size), ...adaptive.filter(c => pickedAdaptive.has(c))];
 }
 
 /**

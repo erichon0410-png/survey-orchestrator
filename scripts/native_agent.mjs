@@ -504,6 +504,54 @@ export async function runNativeAgent({
           return { handled: false };
         };
 
+        const authorizeSubmission = async (page, root, context, groups) => {
+          const host = hostOf(page.url);
+          let frameHost = host;
+          if (context !== root) {
+            const targets = await client.targets().catch(() => []);
+            const url = findContextUrl(targets, context) ||
+              await client.evaluate("location.href", context).catch(() => null);
+            frameHost = hostOf(url);
+          }
+          const allowed = siteConfig.authorizedDomains;
+          const domainAllowed = hostAllowed(host, allowed) && hostAllowed(frameHost, allowed);
+          if (authorizedToSubmit && domainAllowed) return true;
+
+          const blocked = hostAllowed(frameHost, allowed) ? host : frameHost;
+          const reason = authorizedToSubmit ? "submission_domain_not_authorized" : "submission_authorization_required";
+          const file = writeHumanInputRequest({
+            port, runId, reason, inboxDir,
+            detail: authorizedToSubmit
+              ? `Final Submit sits on unlisted host ${blocked || "unknown"}; add it to SURVEY_AUTHORIZED_DOMAINS_${port} to authorize`
+              : "Final questionnaire submission requires explicit environment authorization",
+            surveyUrl: page.url, question: page.question, questionGroups: groups,
+          });
+          row.final_state = "needs_human_input";
+          row.quit_reason = reason;
+          emitSafe({ ...base, event: "human_input_required", reason, file });
+          return false;
+        };
+
+        let lastLaunchControl = null;
+        const clickLaunchControl = async (target, page) => {
+          const context = target.sourceContextId || dashboardContext;
+          if (isFinalSubmitButton(target, page)) {
+            if (launchOnlyContext) {
+              row.final_state = "quit_early";
+              row.quit_reason = "launch_unconfirmed";
+              return false;
+            }
+            if (!await authorizeSubmission(page, dashboardContext, context, visibleQuestionGroups(page))) return false;
+          }
+          lastLaunchControl = target;
+          action("click", target.selector || target.label || "Confirm");
+          await stealthClick(client, target, {
+            context, signal: activeSignal,
+            ...(paceActions ? {} : { stepDelayMs: 0, dwellMs: 0, holdMs: 0, settleMs: 0 }),
+          });
+          return true;
+        };
+
         if (!activeRootContext && dashboardContext) {
           let dashHarvest = await harvestTab(client, dashboardContext, { signal: activeSignal, maxAttempts: 2 });
           if (dashHarvest) {
@@ -523,12 +571,7 @@ export async function runNativeAgent({
             // A close button alongside an unfamiliar CTA is not a launch decision.
             if (launch?.type === "dismiss_modal" && hasInitialDialog && initialDialogControls.length > 1) launch = null;
             if (launch?.type === "dismiss_modal") {
-              action("click", launch.target.selector || launch.label);
-              await stealthClick(client, launch.target, {
-                context: dashboardContext,
-                signal: activeSignal,
-                ...(paceActions ? {} : { stepDelayMs: 0, dwellMs: 0, holdMs: 0, settleMs: 0 }),
-              });
+              if (!await clickLaunchControl(launch.target, dashHarvest)) return;
               await wait(350, activeSignal);
               dashHarvest = (await harvestTab(client, dashboardContext, { signal: activeSignal, maxAttempts: 1 })) || dashHarvest;
               dashState = classifyPageState(dashHarvest, dashHarvest);
@@ -574,12 +617,7 @@ export async function runNativeAgent({
               let knownControls = new Set((dashHarvest.controls || []).map(controlKey));
 
               if (launch) {
-                action("click", launch.target.selector || launch.label);
-                await stealthClick(client, launch.target, {
-                  context: dashboardContext,
-                  signal: activeSignal,
-                  ...(paceActions ? {} : { stepDelayMs: 0, dwellMs: 0, holdMs: 0, settleMs: 0 }),
-                });
+                if (!await clickLaunchControl(launch.target, dashHarvest)) return;
               }
 
               // Bounded multi-step launch: dashboards may open an in-page modal/dialog
@@ -656,12 +694,7 @@ export async function runNativeAgent({
                   launchedFromDashboard = true;
                   if (modal.type === "modal_start") modalClicks++;
                   knownControls = new Set((dashNow.controls || []).map(controlKey));
-                  action("click", modal.target.selector || modal.label);
-                  await stealthClick(client, modal.target, {
-                    context: dashboardContext,
-                    signal: activeSignal,
-                    ...(paceActions ? {} : { stepDelayMs: 0, dwellMs: 0, holdMs: 0, settleMs: 0 }),
-                  });
+                  if (!await clickLaunchControl(modal.target, dashNow)) return;
                   launchDeadline = Math.max(launchDeadline, Date.now() + (paceActions ? 10000 : 2000));
                   continue;
                 }
@@ -758,12 +791,7 @@ export async function runNativeAgent({
                     modalClicks++;
                     lastHandledDialogSig = dialogSig;
                     knownControls = new Set((dashNow.controls || []).map(controlKey));
-                    action("click", clickTarget.selector || clickTarget.label || "Confirm");
-                    await stealthClick(client, clickTarget, {
-                      context: dashboardContext,
-                      signal: activeSignal,
-                      ...(paceActions ? {} : { stepDelayMs: 0, dwellMs: 0, holdMs: 0, settleMs: 0 }),
-                    });
+                    if (!await clickLaunchControl(clickTarget, launchHarvest)) return;
                     launchDeadline = Math.max(launchDeadline, Date.now() + (paceActions ? 10000 : 2000));
                   }
                 }
@@ -847,6 +875,9 @@ export async function runNativeAgent({
           if (recentActions.length > 8) recentActions.shift();
           emitSafe({ ...base, event: "interaction_result", ...entry });
         };
+        if (lastLaunchControl && landedTab && landedTab.context !== dashboardContext) {
+          remember(lastLaunchControl, "opened a new tab");
+        }
         let pendingInteraction = null;
         let prevScroll = null;
         let prevAdaptiveSelected = [];
@@ -1019,14 +1050,14 @@ export async function runNativeAgent({
           const effectiveSig = adaptiveSig ? `${sigBefore}|adaptive:${adaptiveSig}` : sigBefore;
           progress(`${effectiveSig}:${row.questions_answered}`);
 
-          if (state.category === "validation_error" || scanBefore?.errors?.length) {
-            validationFeedback = JSON.stringify({
+          const pageFeedback = state.category === "validation_error" || scanBefore?.errors?.length
+            ? JSON.stringify({
               errors: scanBefore?.errors || [],
               textHit: scanBefore?.textHit || null,
               unansweredRadio: scanBefore?.unansweredRadio || [],
               emptyRequired: scanBefore?.emptyRequired || [],
-            });
-          }
+            }) : null;
+          const feedback = [validationFeedback, pageFeedback].filter(Boolean).join("\n");
 
           const gate = detectHumanInputGate(harvest, respondentProfile, { allowAutoConsent: allowConsent });
           let decision = null;
@@ -1059,7 +1090,7 @@ export async function runNativeAgent({
                 pageState: state,
                 respondentProfile,
                 allowConsent: allowStepConsent,
-                validationFeedback,
+                validationFeedback: feedback,
                 launchMode: !harvest.nextButton,
                 signal: activeSignal,
                 timeoutMs: aiTimeoutMs,
@@ -1075,7 +1106,7 @@ export async function runNativeAgent({
                 pageState: state,
                 respondentProfile,
                 allowConsent: allowStepConsent,
-                validationFeedback,
+                validationFeedback: feedback,
                 signal: activeSignal,
                 timeoutMs: aiTimeoutMs,
                 fetchFn: aiFetchFn,
@@ -1291,46 +1322,7 @@ export async function runNativeAgent({
 
           const nextCtx = nextBtn.sourceContextId || activeRootContext;
           const isFinal = isFinalSubmitButton(nextBtn, postHarvest);
-          const submitHost = hostOf(postHarvest.url);
-          let nextCtxHost = submitHost;
-          if (isFinal && nextCtx !== activeRootContext) {
-            const targets = await client.targets().catch(() => []);
-            let frameUrl = findContextUrl(targets, nextCtx);
-            if (!frameUrl) {
-              frameUrl = await client.evaluate("location.href", nextCtx).catch(() => null);
-            }
-            nextCtxHost = hostOf(frameUrl);
-          }
-          const submitDomainAllowed = hostAllowed(submitHost, siteConfig.authorizedDomains) &&
-            hostAllowed(nextCtxHost, siteConfig.authorizedDomains);
-          const blockedHost = !hostAllowed(nextCtxHost, siteConfig.authorizedDomains) ? nextCtxHost : submitHost;
-          if (isFinal && !authorizedToSubmit) {
-            const reqFile = writeHumanInputRequest({
-              port, runId, reason: "submission_authorization_required",
-              detail: "Final questionnaire submission requires explicit environment authorization",
-              surveyUrl: postHarvest.url, question: postHarvest.question,
-              questionGroups: postGroups, inboxDir,
-            });
-            row.final_state = "needs_human_input";
-            row.quit_reason = "submission_authorization_required";
-            emitSafe({ ...base, event: "human_input_required", reason: row.quit_reason, file: reqFile });
-            return;
-          }
-          // Even when the environment authorizes automation, the final Submit
-          // click is only permitted on explicitly allowlisted submission domains
-          // so unexpected cross-domain redirects or frames cannot receive submissions.
-          if (isFinal && !submitDomainAllowed) {
-            const reqFile = writeHumanInputRequest({
-              port, runId, reason: "submission_domain_not_authorized",
-              detail: `Final Submit sits on unlisted host ${blockedHost || "unknown"}; add it to SURVEY_AUTHORIZED_DOMAINS_${port} to authorize`,
-              surveyUrl: postHarvest.url, question: postHarvest.question,
-              questionGroups: postGroups, inboxDir,
-            });
-            row.final_state = "needs_human_input";
-            row.quit_reason = "submission_domain_not_authorized";
-            emitSafe({ ...base, event: "human_input_required", reason: row.quit_reason, file: reqFile });
-            return;
-          }
+          if (isFinal && !await authorizeSubmission(postHarvest, activeRootContext, nextCtx, postGroups)) return;
 
           const submitKey = JSON.stringify([nextCtx, effectiveSig, nextBtn.selector || nextBtn.label]);
           if (isFinal && submittedFinalSignatures.has(submitKey)) {
@@ -1349,6 +1341,7 @@ export async function runNativeAgent({
           let target = nextBtn;
           if (nextBtn.adaptive) {
             const args = [nextBtn.selector, nextBtn.label].map(v => JSON.stringify(v)).join(",");
+            action("inspect", nextBtn.selector || nextBtn.label || "Continue");
             target = await client.evaluate(`(${interactionPoint.toString()})(${args})`, nextCtx);
             if (!target) {
               remember(nextBtn, "target covered or unavailable, no click performed", {
@@ -1389,6 +1382,7 @@ export async function runNativeAgent({
           }
           if (transition.transitioned) {
             recentActions.length = 0;
+            if (transition.popup) remember(nextBtn, "opened a new tab");
             row.progressions++;
             progress(`${transition.scan?.sig || transition.currentUrl || step}`);
             emitSafe({ ...base, event: "progress", step, progressions: row.progressions, questions_answered: row.questions_answered });

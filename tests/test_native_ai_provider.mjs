@@ -390,3 +390,16 @@ test("extractActionControls and sanitizePageForAi prioritize unanswered rows and
     scrolled: true,
   });
 });
+
+test("ordinary buttons cannot crowd unanswered adaptive rows out of the prompt", () => {
+  const buttons = Array.from({ length: 101 }, (_, i) => ({ role: "button", label: "Button " + i }));
+  const next = { tag: "button", label: "Continue", isSubmitOrNext: true };
+  const rows = [true, false].map(onScreen => ({
+    role: "button", adaptive: true, label: "Agree", context: onScreen ? "First" : "Second", onScreen,
+  }));
+  const controls = [...buttons, next, ...rows];
+  const shown = extractActionControls({ controls });
+  assert.equal(shown.length, 100);
+  assert.ok(shown.includes(next));
+  assert.deepEqual(shown.filter(c => c.adaptive), rows);
+});

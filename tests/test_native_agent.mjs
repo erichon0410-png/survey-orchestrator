@@ -942,7 +942,7 @@ test("native_agent launches SurveyJunkie-style dialog ('Ok, let\\'s go') and uns
         <main>
           <h1>Study Welcome</h1>
           <p>Ready to begin? Click below to enter the study.</p>
-          <button id="enterBtn" type="button" onclick="location.href='/partner/q1'">Count me in!</button>
+          <button id="enterBtn" type="button" onclick="window.open('/partner/q1', '_blank')">Count me in!</button>
         </main>
       `);
     }
@@ -1032,6 +1032,8 @@ test("native_agent launches SurveyJunkie-style dialog ('Ok, let\\'s go') and uns
   assert.deepEqual(submissions, ["marital=married"]);
   assert.ok(seenSnapshots.some(s => s.activeDialogs?.[0]?.text?.includes("Before you begin")));
   assert.ok(seenSnapshots.some(s => s.actionControls?.some(c => c.label === "Count me in!")));
+  assert.ok(seenSnapshots.some(s => s.recentActions?.some(a =>
+    a.label === "Count me in!" && /opened a new tab/.test(a.outcome))));
   assert.equal(summary.credit_verified, true);
   assert.equal(summary.credit_usd, 1);
 });
@@ -1634,6 +1636,17 @@ test("moving layout: selections survive scroll and re-render, next decision uses
   let sawScrolled = false;
   let aiStep = 0;
   let clickLog = null;
+  const trace = [];
+  const createClient = viewer.clientFactory;
+  viewer.clientFactory = opts => {
+    const client = createClient(opts);
+    const evaluate = client.evaluate.bind(client);
+    client.evaluate = (expr, ...args) => {
+      if (expr.includes("function interactionPoint(")) trace.push("resolve");
+      return evaluate(expr, ...args);
+    };
+    return client;
+  };
   const summary = await withOwners([3014], () => runNativeAgent({
     port: 3014,
     siteUrl: `${origin}/surveys`,
@@ -1643,7 +1656,7 @@ test("moving layout: selections survive scroll and re-render, next decision uses
     paceActions: false,
     provider: "openai-compatible",
     model: "test-model",
-    emit: () => {},
+    emit: e => { if (e.event === "action") trace.push(e.record); },
     env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
     aiFetchFn: async (_url, init) => {
       const prompt = JSON.parse(init.body).messages[1].content;
@@ -1667,6 +1680,13 @@ test("moving layout: selections survive scroll and re-render, next decision uses
     },
   }), { dir: logs, list: () => [] });
   assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.ok(trace.includes("resolve"));
+  trace.forEach((event, i) => {
+    if (event === "resolve") {
+      assert.match(trace[i - 1], /^ACTION: inspect /);
+      assert.equal(trace[i - 1].replace("inspect", "click"), trace[i + 1]);
+    }
+  });
   assert.ok(sawScrolled, "expected an off-screen pick to report scrolled: true");
   assert.deepEqual(clickLog, ["1:A", "2:B", "3:C", "4:A", "5:B", "6:C"],
     `expected every click to land on its fresh target, got ${JSON.stringify(clickLog)}`);
@@ -2208,6 +2228,7 @@ test("a non-numeric value for a numeric field is fed back to the model instead o
     if (req.url === "/num") {
       return html(`
         <main>
+          <div role="alert" class="error">Please enter a valid number.</div>
           <form method="POST" action="/num/submit">
             <label for="cnt">How many times do you shop in a month?</label>
             <input id="cnt" name="cnt" type="number" min="0">
@@ -2255,3 +2276,35 @@ test("a non-numeric value for a numeric field is fed back to the model instead o
   assert.equal(summary.final_state, "complete", JSON.stringify(summary));
   assert.equal(aiCalls, 2, "expected exactly one bounded retry after the rejected answer");
 });
+
+for (const [authorized, reason] of [
+  [false, "submission_authorization_required"],
+  [true, "submission_domain_not_authorized"],
+]) {
+  test("launch dialog blocks final submission for " + reason, async t => {
+    let posts = 0;
+    const server = http.createServer((req, res) => {
+      if (req.method === "POST") posts++;
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<button onclick="document.querySelector('dialog').showModal()">Start survey</button>
+        <button>Start survey</button>
+        <dialog><form method="POST" action="/submit">
+          <button type="submit">Submit Survey</button>
+        </form></dialog>`);
+    });
+    const siteUrl = await listen(server, t) + "/sj/surveys";
+    const viewer = await setupRealBrowserViewer(t, 3013, siteUrl);
+    const dataDir = fs.mkdtempSync(path.join(dataRoot, "launch-guard-"));
+    const summary = await withOwners([3013], () => runNativeAgent({
+      port: 3013, siteUrl, authorized, dataDir, ...viewer, paceActions: false,
+      provider: "openai-compatible", model: "test-model", emit: () => {},
+      env: { ...process.env, SURVEY_DATA_DIR: dataDir, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080",
+        SURVEY_AUTHORIZED_DOMAINS_3013: "other.example.test" },
+      aiFetchFn: async () => Response.json({ choices: [{ message: { content: JSON.stringify(
+        authorized ? { action: "advance", answers: [] } : { action: "click_control", controlId: "C1", answers: [] }
+      ) } }] }),
+    }), { dir: logs, list: () => [] });
+    assert.equal(posts, 0);
+    assert.equal(summary.quit_reason, reason, JSON.stringify(summary));
+  });
+}
