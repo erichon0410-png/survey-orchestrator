@@ -254,3 +254,26 @@ it("stops on infrastructure errors without masking completion or genuine screeno
   assert.equal(classify("You do not qualify for this survey.").category, "screenout_disqualification");
   assert.equal(classify("Error reference number: 5220").category, "unknown");
 });
+
+it("does not accept promotional completion copy over a dashboard screenout", () => {
+  const controls = [{ role: "button", label: "Take survey" }];
+  const meta = {
+    url: "https://app.surveyjunkie.com/surveys",
+    bodyText: "You did not qualify.\nThank you for completing the survey!\nTake survey",
+  };
+  const masked = classifyPageState({ controls }, meta);
+  assert.equal(masked.category, "unconfirmed_submission");
+  assert.equal(masked.stop, true);
+  const dialog = { text: "You did not qualify." };
+  assert.equal(classifyPageState({ controls, activeDialogs: [dialog] }, meta).category, "screenout_disqualification");
+  assert.equal(classifyPageState({ controls }, { ...meta, bodyText: "Your responses have been recorded" }).category, "survey_complete");
+});
+
+it("accepts an independent receipt outside a promotional dialog", () => {
+  const text = "Thank you for completing the survey! Claim your bonus";
+  const harvest = { activeDialogs: [{ text }] };
+  assert.equal(classifyPageState(harvest, { bodyText: text }).category, "unconfirmed_submission");
+  assert.equal(classifyPageState(harvest, {
+    bodyText: "Your responses have been recorded.\n" + text,
+  }).category, "survey_complete");
+});

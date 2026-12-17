@@ -2576,3 +2576,87 @@ test("a persistent post-progression empty shell exhausts one bounded wait", asyn
   assert.equal(polls, 20);
   assert.deepEqual(answers, ["blue", "blue"]);
 });
+
+test("a promotional dialog after final submit cannot confirm completion or launch its offer", async t => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url);
+    res.writeHead(200, { "Content-Type": "text/html" });
+    if (req.url === "/question") return res.end(`<form action="/result" method="post">
+      <label>Which shape?<input name="shape" required></label>
+      <button type="submit">Submit Survey</button></form>`);
+    res.end(`<main>We could not match you with this study.</main>
+      <div role="dialog">Thank you for completing the survey!
+        <a href="/offer">Claim your bonus</a></div>`);
+  });
+  const origin = await listen(server, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, origin + "/question");
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "promo-"));
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014, siteUrl: origin + "/surveys", authorized: true, dataDir, ...viewer, paceActions: false,
+    provider: "openai-compatible", model: "test-model", emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    aiFetchFn: async () => Response.json({ choices: [{ message: { content: JSON.stringify({
+      action: "answer_and_advance", answers: [{ questionGroupId: "Q1", answer: { type: "text", value: "square" } }],
+    }) } }] }),
+  }), { dir: logs, list: () => [] });
+  assert.equal(summary.quit_reason, "unconfirmed_submission", JSON.stringify(summary));
+  assert.equal(summary.completion_confirmed, false);
+  assert.ok(!summary.marker);
+  assert.deepEqual(requests, ["/question", "/result"]);
+});
+
+async function runInitialDashboard(t, content, renderAt = Infinity) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url);
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end(req.url === "/surveys" ? content : "<main>You did not qualify.</main>");
+  });
+  const siteUrl = await listen(server, t) + "/surveys";
+  const viewer = await setupRealBrowserViewer(t, 3014, siteUrl);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "initial-dashboard-"));
+  let polls = 0;
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014, siteUrl, authorized: true, dataDir, ...viewer, paceActions: false,
+    provider: "openai-compatible", model: "test-model", emit: () => {}, aiFetchFn: assert.fail,
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    wait: async ms => {
+      if (ms === 500 && viewer.page.url() === siteUrl) {
+        if (++polls === renderAt) await viewer.page.evaluate(() => {
+          document.body.innerHTML = '<a class="survey-card" href="/partner">10 min · 100 SB · Start Survey</a>';
+        });
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, ms));
+    },
+  }), { dir: logs, list: () => [] });
+  return { summary, polls, requests };
+}
+
+test("initial dashboard waits for delayed cards and launches only once", async t => {
+  const { summary, polls, requests } = await runInitialDashboard(t,
+    '<header>Available surveys</header><main aria-busy="true"></main>', 2);
+  assert.equal(summary.quit_reason, "screenout_disqualification", JSON.stringify(summary));
+  assert.equal(polls, 2);
+  assert.deepEqual(requests, ["/surveys", "/partner"]);
+});
+
+test("initial dashboard stops polling a persistent loading message", async t => {
+  const { summary, polls, requests } = await runInitialDashboard(t, "<main>Please wait</main>");
+  assert.equal(summary.quit_reason, "no_available_surveys");
+  assert.equal(polls, 6);
+  assert.deepEqual(requests, ["/surveys"]);
+});
+
+test("initial dashboard skips retries for settled empty inventory and challenges", async t => {
+  for (const [content, reason] of [
+    ["<main>No available surveys. Check back later.</main>", "no_available_surveys"],
+    ['<main aria-busy="true">Verify you are human</main>', "challenge"],
+  ]) {
+    const { summary, polls, requests } = await runInitialDashboard(t, content);
+    assert.equal(summary.quit_reason, reason);
+    assert.equal(polls, 0);
+    assert.deepEqual(requests, ["/surveys"]);
+  }
+});

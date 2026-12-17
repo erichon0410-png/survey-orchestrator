@@ -14,7 +14,7 @@ import { answerMatchesState } from "./control_answers.mjs";
 import { stealthClick } from "./stealth_mouse.mjs";
 import { findDashboardAction } from "./dashboard_launcher.mjs";
 import { scanPageForUnanswered, isSurveyTarget } from "./system1_runner.mjs";
-import { interactionPoint, waitForSettlement } from "./adaptive_harvest.mjs";
+import { interactionPoint, neutralPointerPoint, waitForSettlement } from "./adaptive_harvest.mjs";
 import { dataPaths } from "./data_paths.mjs";
 import { redact } from "./redact.mjs";
 import { loadEarningsRates, recordBalance, balanceUnits, hasVerifiedTarget, emitSurveyCompletedMarker } from "./earnings_sync.mjs";
@@ -27,7 +27,7 @@ import {
 import { watchTurn } from "./native_harness.mjs";
 
 const requiresImmediateStop = state =>
-  ["challenge", "authentication_required", "technical_error"].includes(state?.category);
+  ["challenge", "authentication_required", "technical_error", "unconfirmed_submission"].includes(state?.category);
 
 function sanitizeUrl(raw) {
   try {
@@ -157,17 +157,33 @@ async function harvestTab(bidi, rootContextId, { signal, maxAttempts = 2, explor
   const targets = await bidi.targets().catch(() => []);
   const contexts = await enumerateContexts({ targets, rootContextId });
   if (!contexts.length) return null;
-  const raw = await harvestControls({
+  const inspect = attempts => harvestControls({
     evaluate: () => harvestMultiContext({
       contexts, explore,
       evaluate: (expr, ctxId) => bidi.evaluate(expr, ctxId),
     }),
   }, {
     context: rootContextId,
-    maxAttempts,
+    maxAttempts: attempts,
     sleepFn: ms => abortableSleep(Math.min(ms, 400), signal),
     logFn: () => {},
   });
+  const raw = await inspect(maxAttempts);
+  if (explore && raw.controls.some(c => c.adaptive && c.hovered) && bidi.pointerMove) {
+    const state = classifyPageState(raw, raw);
+    if (state.stop && state.category !== "validation_error") return raw;
+    const point = await bidi.evaluate(`(${neutralPointerPoint.toString()})()`, rootContextId).catch(() => null);
+    if (point) {
+      signal?.throwIfAborted();
+      try {
+        await bidi.pointerMove(point.x, point.y, rootContextId);
+      } catch {
+        return raw; // Hovered controls already exclude visual-only evidence.
+      }
+      await abortableSleep(150, signal);
+      return inspect(1);
+    }
+  }
   return raw;
 }
 
@@ -563,25 +579,11 @@ export async function runNativeAgent({
         if (!activeRootContext && dashboardContext) {
           let dashHarvest = await harvestTab(client, dashboardContext, { signal: activeSignal, maxAttempts: 2 });
           if (dashHarvest) {
-            let dashState = classifyPageState(dashHarvest, dashHarvest);
-            if (requiresImmediateStop(dashState)) {
-              row.final_state = "quit_early";
-              row.quit_reason = dashState.category;
-              return;
-            }
-            let dashGroups = visibleQuestionGroups(dashHarvest);
             const cardOpts = siteConfig?.cardClassRegex ? { cardClassRegex: siteConfig.cardClassRegex } : {};
-            let hasInitialDialog = (dashHarvest.activeDialogs?.length || 0) > 0;
-            let initialDialogControls = hasInitialDialog ? extractActionControls(dashHarvest) : [];
-            let launch = hasInitialDialog
-              ? (initialDialogControls.length ? findDashboardAction(initialDialogControls, cardOpts) : null)
-              : findLaunchControl(dashHarvest, siteConfig);
-            // A close button alongside an unfamiliar CTA is not a launch decision.
-            if (launch?.type === "dismiss_modal" && hasInitialDialog && initialDialogControls.length > 1) launch = null;
-            if (launch?.type === "dismiss_modal") {
-              if (!await clickLaunchControl(launch.target, dashHarvest)) return;
-              await wait(350, activeSignal);
-              dashHarvest = (await harvestTab(client, dashboardContext, { signal: activeSignal, maxAttempts: 1 })) || dashHarvest;
+            let dashState, dashGroups, hasInitialDialog, launch;
+            let dismissed = false;
+            let polls = 0;
+            while (true) {
               dashState = classifyPageState(dashHarvest, dashHarvest);
               if (requiresImmediateStop(dashState)) {
                 row.final_state = "quit_early";
@@ -590,11 +592,36 @@ export async function runNativeAgent({
               }
               dashGroups = visibleQuestionGroups(dashHarvest);
               hasInitialDialog = (dashHarvest.activeDialogs?.length || 0) > 0;
-              initialDialogControls = hasInitialDialog ? extractActionControls(dashHarvest) : [];
+              const dialogControls = hasInitialDialog ? extractActionControls(dashHarvest) : [];
               launch = hasInitialDialog
-                ? (initialDialogControls.length ? findDashboardAction(initialDialogControls, cardOpts) : null)
+                ? (dialogControls.length ? findDashboardAction(dialogControls, cardOpts) : null)
                 : findLaunchControl(dashHarvest, siteConfig);
-              if (launch?.type === "dismiss_modal") launch = null;
+              if (launch?.type === "dismiss_modal") {
+                // A close button alongside an unfamiliar CTA is not a launch decision.
+                if (dismissed || dialogControls.length > 1) {
+                  launch = null;
+                  break;
+                }
+                if (!await clickLaunchControl(launch.target, dashHarvest)) return;
+                dismissed = true;
+                await wait(350, activeSignal);
+              } else {
+                // Generic harvesting intentionally stops at dashboard URLs. Only
+                // the initial launcher may wait for missing inventory here.
+                const loading = dashState.category === "loading_interstitial" ||
+                  dashHarvest.diagnostics?.busyCount > 0 || /\bloading surveys?\b/i.test(dashHarvest.bodyText);
+                if (!loading || dashState.stop || launch || hasInitialDialog || dashGroups.length ||
+                    dashHarvest.isConsentPage || dashHarvest.consentCheckboxes?.length ||
+                    !isDashboardTabUrl(dashHarvest.url, siteConfig) || polls >= 6) break;
+                polls++;
+                await wait(500, activeSignal);
+              }
+              dashHarvest = await harvestTab(client, dashboardContext, { signal: activeSignal, maxAttempts: 1 });
+              if (!dashHarvest) {
+                row.final_state = "quit_early";
+                row.quit_reason = "survey_tab_closed";
+                return;
+              }
             }
             if (dashState.category === "screenout_disqualification" && !launch && !hasInitialDialog) {
               row.final_state = "quit_early";

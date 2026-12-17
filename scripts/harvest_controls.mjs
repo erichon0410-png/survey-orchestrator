@@ -24,6 +24,7 @@ export function getHarvestScript({ explore = false } = {}) {
   // without logging respondent values, DOM contents, or callback query strings.
   const diagnostics = {
     readyState: document.readyState,
+    busyCount: document.querySelectorAll('[aria-busy="true"]').length,
     candidateCount: elements.length,
     nativeFieldCount: elements.filter(el => el.matches('input:not([type="hidden"]), select, textarea')).length,
     iframeCount: document.querySelectorAll('iframe').length,

@@ -1115,3 +1115,33 @@ test('label ancestor fallback refuses covered, disabled, shared and submit butto
     assert.deepEqual(await page.evaluate(() => window.hits), [], variant);
   }
 });
+
+test('scrolling a choice under a stationary pointer does not answer it', async () => {
+  await page.setContent(`<style>body{margin:0;height:2200px}section{padding-top:200px}
+    span{display:inline-block;width:100px;height:50px;cursor:pointer;background:white}
+    span:hover,.chosen{background:blue}</style>
+    <section><span>A</span><span>B</span><span>C</span></section>`);
+  const selections = async () => (await page.evaluate(getHarvestScript({ explore:true })))
+    .controls.filter(c => c.adaptive && c.selected).map(c => c.label);
+  await page.mouse.move(140, 25);
+  assert.deepEqual(await selections(), []);
+  await page.evaluate(() => scrollTo(0, 200));
+  await page.waitForSelector('span:nth-child(2):hover', { timeout:2000 });
+  assert.deepEqual(await selections(), []);
+  await page.mouse.move(510, 310);
+  assert.deepEqual(await selections(), []);
+  await page.locator('span').first().evaluate(el => el.classList.add('chosen'));
+  assert.deepEqual(await selections(), ['A']);
+});
+
+test('a fading hover highlight is not selection evidence after pointer departure', async () => {
+  await page.setContent(`<!doctype html><style>
+    span { display:inline-block; padding:20px; cursor:pointer; background:white; transition:background-color 10s }
+    span:hover { background:blue; transition:none }
+    </style><section><span>A</span><span>B</span><span>C</span></section>`);
+  await page.locator('span').first().hover();
+  await page.mouse.move(500, 500);
+  await page.waitForFunction(() => document.querySelector('span').getAnimations().length > 0, null, { timeout:2000 });
+  const { controls } = await page.evaluate(getHarvestScript({ explore:true }));
+  assert.deepEqual(controls.filter(c => c.adaptive && c.selected).map(c => c.label), []);
+});

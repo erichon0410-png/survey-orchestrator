@@ -64,15 +64,30 @@ export function classifyPageState(harvest, meta = {}) {
     : "";
   if (/captcha|verify (?:that )?you(?: are|'re) (?:a )?human|security challenge|not a robot/i.test(text) || harvest?.challenge) return stop("challenge");
   if (/sign in to continue|log in to continue|session (?:has )?expired|authentication required/i.test(text) || harvest?.login) return stop("authentication_required");
-  const completed = /\bsurvey (?:is )?complete[.!\s]*$|thank you for completing (?:the |this |our )?survey|your responses have been recorded/i.test(bodyText);
-  // A receipt can share a page with a secondary resource failure. An
-  // explicit provider failure also explains otherwise generic unavailability.
+  const receipt = /\bsurvey (?:is )?complete[.!\s]*$|thank you for completing (?:the |this |our )?survey|your responses have been recorded/i;
+  const completed = receipt.test(bodyText);
+  const bodyScreenout = DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(bodyText));
+  const dialogScreenout = DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(dialogText));
+  // A provider error explains generic unavailability. A secondary resource
+  // error alone does not invalidate a receipt.
   const failureText = [bodyText, dialogText, meta.title].join("\n");
-  if (/(?:^|\n)\s*connection timed out\b|\berror reference number:\s*5\d{2}\b|\bHTTP(?: error)?\s+5\d{2}\b|fatal error when executing user-defined code/i.test(failureText)) {
-    return stop(completed ? "survey_complete" : "technical_error");
+  if (!completed && /(?:^|\n)\s*connection timed out\b|\berror reference number:\s*5\d{2}\b|\bHTTP(?: error)?\s+5\d{2}\b|fatal error when executing user-defined code/i.test(failureText)) {
+    return stop("technical_error");
   }
-  if (!isPortalDashboard && DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(bodyText))) return stop("screenout_disqualification");
-  if (dialogText && DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(dialogText))) return stop("screenout_disqualification");
+  if (dialogScreenout || (!isPortalDashboard && bodyScreenout)) return stop("screenout_disqualification");
+  // Dashboard marketing copy alone cannot establish a screenout, but a
+  // conflicting receipt is unsafe even if the agent clicked Submit.
+  if (completed && bodyScreenout) return stop("unconfirmed_submission");
+  if (completed && Array.isArray(harvest?.activeDialogs)) {
+    let outside = bodyText.replace(/\s+/g, " ");
+    for (const { text } of harvest.activeDialogs) {
+      if (!receipt.test(text) || !/\b(?:bonus|special offer|promotion|sweepstakes|take (?:another|a new) survey)\b/i.test(text)) continue;
+      const copy = text.replace(/\s+/g, " ").trim();
+      if (!outside.includes(copy)) return stop("unconfirmed_submission");
+      outside = outside.replace(copy, "");
+    }
+    if (!receipt.test(outside)) return stop("unconfirmed_submission");
+  }
   if (harvest?.errors?.length || /missing answers?|this field is required|please (?:answer|select (?:an |at least one )?(?:option|answer))|invalid response/i.test(bodyText)) return stop("validation_error");
   if (completed) return stop("survey_complete");
   if (isPortalHost(meta.url) && /no (?:more |available )?surveys|check back later/i.test(bodyText) && !answerable.length) return stop("dashboard_empty");
@@ -84,8 +99,6 @@ export function classifyPageState(harvest, meta = {}) {
   // A qualifier can replace its question with a handoff in the same overlay.
   // A fresh dashboard offering another survey must still end the attempt.
   if (meta.afterDialogQuestion && harvest?.activeDialogs?.length) {
-    const dialogText = harvest.activeDialogs.map(d => d.text).join("\n");
-    if (DISQUALIFICATION_PATTERNS.some(pattern => pattern.test(dialogText))) return stop("screenout_disqualification");
     if (controls.some(c => c.inDialog && !c.disabled && !c.obscured && c.role === "button")) {
       return { category: "interstitial", confidence: 0.9, reason: "dialog following qualification" };
     }

@@ -115,12 +115,18 @@ export function discoverInteractions(dialogs) {
       }
       const styleKey = styleSignature(style);
       const clsKey = typeof el.className === 'string' ? el.className.trim().split(/\s+/).sort().join(' ') : '';
-      const visualKey = styleKey + '::' + clsKey;
+      // Hover can change both the clicked choice and the next row after a scroll.
+      // Keep semantic evidence, but don't learn a selection from that style.
+      // Quirks-mode documents require a type selector for :hover.
+      const hovered = el.matches(CSS.escape(el.localName) + ':hover');
+      const transitioning = el.getAnimations().some(a => a.transitionProperty && a.playState === 'running');
+      const visualKey = hovered || transitioning ? null : styleKey + '::' + clsKey;
       const idx = candidates.length;
       const indexInParent = parent ? Array.prototype.indexOf.call(parent.children, el) : -1;
       accepted.add(el);
       candidates.push({role:'button', tag:el.localName, selector:path(el), label, context,
-        adaptive:true, selected, onScreen, inDialog:!!dialogs.length, visualKey, x,y, w:r.width,h:r.height,isCenter:true});
+        adaptive:true, selected, onScreen, inDialog:!!dialogs.length, hovered, visualKey, x,y, w:r.width,h:r.height,isCenter:true});
+      if (!visualKey) continue;
       rawMeta.push({
         idx,
         parent,
@@ -174,6 +180,16 @@ export function discoverInteractions(dialogs) {
   for (const slotMap of bySlot.values()) markOutliers(slotMap);
 
   return candidates;
+}
+
+// Serialized into the survey tab. Avoid moving onto another choice or frame.
+export function neutralPointerPoint() {
+  for (const [x, y] of [[1, 1], [1, innerHeight - 2], [innerWidth - 2, 1], [innerWidth - 2, innerHeight - 2]]) {
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || hit.closest('iframe, a, button, input, select, textarea, label, [role], [onclick], [tabindex]')) continue;
+    if (getComputedStyle(hit).cursor !== 'pointer') return { x, y };
+  }
+  return null;
 }
 
 // Resolve only the current element, never a different choice with the same label.
