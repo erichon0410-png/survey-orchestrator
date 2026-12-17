@@ -209,3 +209,21 @@ it("classifies quality-requirements callback and portal apology dialogs as scree
     "dashboard_return",
   );
 });
+
+describe("apology-modal-on-dashboard mask (S6 decision: stays as-is)", () => {
+  it("keeps an on-dashboard apology modal as dashboard_return because the body-text gate is load-bearing", () => {
+    // S4 found the Swagbucks apology modal is an overlay harvest does not expose as
+    // activeDialogs, so its text rides the body path, which is gated by !isPortalDashboard.
+    // Exit behaviour is identical either way (quit_early); only the quit_reason label
+    // differs. S6 decided the mask stays: the clean seam would be harvest dialog
+    // detection for overlay containers, which is broader than this telemetry gain.
+    const result = classifyPageState(
+      { controls: [{ role: "button", label: "Start survey", isSubmitOrNext: true }, { role: "button", label: "137 SB" }] },
+      {
+        url: "https://www.swagbucks.com/surveys",
+        bodyText: "Available Surveys\nWe're sorry that survey didn't work out. Here's another opportunity to earn…\n137 SB\nStart survey",
+      },
+    );
+    assert.equal(result.category, "dashboard_return");
+  });
+});

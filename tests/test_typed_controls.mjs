@@ -3,6 +3,7 @@ import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { getHarvestScript, harvestControls } from '../scripts/harvest_controls.mjs';
 import { evaluateControls, evaluateControlsNeural } from '../scripts/system1_decision.mjs';
+import { validateTypedAnswer } from '../scripts/control_answers.mjs';
 import * as runner from '../scripts/system1_runner.mjs';
 import { getVirtualCursorScript, stealthClick, stealthMove } from '../scripts/stealth_mouse.mjs';
 import { decodeRemoteValue } from '../scripts/bidi_control.mjs';
@@ -941,4 +942,21 @@ test('adaptive harvester collects >100 candidates, scroll state, and composite c
   assert.ok(await locateTile());
   await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0"></div>'));
   assert.equal(await locateTile(), null);
+});
+
+test('numeric answers coerce finite numeric strings and still reject non-numeric values', () => {
+  const group = { questionGroupId: 'g1', semanticType: 'numeric', validationConstraints: {} };
+  const asString = { type: 'number', value: '4' };
+  assert.equal(validateTypedAnswer(group, asString), null);
+  assert.equal(asString.value, 4, 'string value must be coerced to a number');
+  const asText = { type: 'text', value: '4' };
+  assert.equal(validateTypedAnswer(group, asText), null);
+  assert.equal(asText.type, 'number');
+  assert.equal(asText.value, 4);
+  const words = { type: 'number', value: 'four' };
+  assert.equal(validateTypedAnswer(group, words), 'invalid_numeric_answer');
+  const empty = { type: 'number', value: '  ' };
+  assert.equal(validateTypedAnswer(group, empty), 'invalid_numeric_answer');
+  const wrongType = { type: 'single', optionId: 'o1' };
+  assert.equal(validateTypedAnswer(group, wrongType), 'invalid_numeric_answer');
 });

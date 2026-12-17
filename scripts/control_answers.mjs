@@ -40,6 +40,13 @@ export function validateTypedAnswer(group, answer) {
     return answer.type === 'single' && option(answer.optionId) ? null : 'invalid_option_id';
   }
   if (['numeric', 'rating', 'slider'].includes(group.semanticType)) {
+    // Models sometimes return a numeric field's value as a string ("4", or a text
+    // answer holding digits). Coerce a finite numeric string instead of rejecting.
+    if (typeof answer.value === 'string' && answer.value.trim() !== '' && Number.isFinite(Number(answer.value))
+        && (answer.type === 'number' || answer.type === 'text')) {
+      answer.value = Number(answer.value);
+      answer.type = 'number';
+    }
     if (answer.type !== 'number' || typeof answer.value !== 'number' || !Number.isFinite(answer.value)) return 'invalid_numeric_answer';
     const v = answer.value;
     if ((constraints.min != null && v < constraints.min) || (constraints.max != null && v > constraints.max)) return 'numeric_constraints';

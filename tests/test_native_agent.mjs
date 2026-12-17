@@ -2098,3 +2098,160 @@ test("per-candidate payload picks the right control on an unfamiliar card layout
   assert.ok(sawOffScreenCard, "expected the below-the-fold card's control present with onScreen:false");
   assert.ok(sawSelectionEvidence, "expected the clicked card to carry selection evidence in the next prompt");
 });
+
+test("launch against a still-loading dashboard waits for settle instead of landing on transient groups", async t => {
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+  let settleAt = null;
+  let clickResolver = null;
+  const srv = http.createServer(async (req, res) => {
+    const html = content => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><head><title>Portal</title></head><body>${content}</body></html>`);
+    };
+    if (req.url === "/fast") {
+      return html(`<main>fast</main>`);
+    }
+    if (req.url === "/sb/surveys") {
+      // The slow image is part of the initial document, so readyState stays
+      // "interactive" until it lands. The server holds it until the launch-click
+      // beacon arrives, then adds 20s — past the launch loop's 15s post-landing
+      // settle deadline: the guard's window is anchored to the click (which always
+      // follows the initial harvest), not to page or agent timing. 500ms after the
+      // click the questionnaire group appears and the card goes.
+      return html(`
+        <main>
+          <button id="card">10 min · 100 SB</button>
+          <img src="/slow" width="1" height="1">
+          <script>
+            document.getElementById("card").addEventListener("click", () => {
+              fetch("/click?at=" + Date.now());
+              setTimeout(() => {
+                document.querySelector("main").insertAdjacentHTML("beforeend",
+                  '<form method="POST" action="/sb/submit"><fieldset><legend>Which brand do you buy?</legend><label><input type="radio" name="brand" value="a">A</label><label><input type="radio" name="brand" value="b">B</label></fieldset><button type="submit" id="sub">Submit Survey</button></form>');
+                document.getElementById("card").remove();
+              }, 500);
+            });
+          </script>
+        </main>
+      `);
+    }
+    if (req.url === "/slow") {
+      // Hold until the click beacon, then settle 20s later — past the launch
+      // loop's 15s post-landing settle deadline, so an ungarded run harvests
+      // mid-load while the guarded run waits for the document.
+      await new Promise(resolve => clickResolver = resolve);
+      setTimeout(() => {
+        // The post-completion dashboard revisit re-requests it; only the first
+        // settle counts.
+        settleAt ??= Date.now();
+        res.writeHead(200, { "Content-Type": "image/gif" });
+        res.end(gif);
+      }, 20000);
+      return;
+    }
+    if (req.url.startsWith("/click")) {
+      clickResolver?.();
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === "POST" && req.url === "/sb/submit") {
+      return html(`<main><h1>Thank you for completing the survey!</h1></main>`);
+    }
+    res.writeHead(404);
+    res.end("Not found");
+  });
+  const origin = await listen(srv, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, `${origin}/fast`);
+  // Commit the dashboard navigation without waiting for load: the slow image is
+  // still pending, so the agent acts while the document is loading.
+  await viewer.page.goto(`${origin}/sb/surveys`, { waitUntil: "commit" });
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "loading-dashboard-"));
+  let firstAiAt = null;
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    siteUrl: `${origin}/sb/surveys`,
+    authorized: true,
+    dataDir,
+    ...viewer,
+    paceActions: true,
+    provider: "openai-compatible",
+    model: "test-model",
+    emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    aiFetchFn: async (_url, init) => {
+      firstAiAt ??= Date.now();
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snap = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
+      const group = (snap.questionGroups || [])[0];
+      assert.ok(group, "expected the injected questionnaire to be the AI's page data");
+      const optionId = group.options[0].optionId;
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify({ action: "answer_and_advance", answers: [{ questionGroupId: group.questionGroupId, answer: { type: "single", optionId } }] }) } }],
+      });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.ok(settleAt, "expected the slow resource to land");
+  // The launch loop must not act on the transient groups before the document settles:
+  // the first AI decision has to postdate the slow resource's completion.
+  assert.ok(firstAiAt != null && firstAiAt >= settleAt - 100,
+    `first AI decision at ${firstAiAt} must not precede settle at ${settleAt}`);
+});
+
+test("a non-numeric value for a numeric field is fed back to the model instead of crashing the run", async t => {
+  const srv = http.createServer((req, res) => {
+    const html = content => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><head><title>Portal</title></head><body>${content}</body></html>`);
+    };
+    if (req.url === "/num") {
+      return html(`
+        <main>
+          <form method="POST" action="/num/submit">
+            <label for="cnt">How many times do you shop in a month?</label>
+            <input id="cnt" name="cnt" type="number" min="0">
+            <button type="submit" id="sub">Submit Survey</button>
+          </form>
+        </main>
+      `);
+    }
+    if (req.method === "POST" && req.url === "/num/submit") {
+      return html(`<main><h1>Thank you for completing the survey!</h1></main>`);
+    }
+    res.writeHead(404);
+    res.end("Not found");
+  });
+  const origin = await listen(srv, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, `${origin}/num`);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "numeric-retry-"));
+  let aiCalls = 0;
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    siteUrl: `${origin}/num`,
+    authorized: true,
+    dataDir,
+    ...viewer,
+    paceActions: false,
+    provider: "openai-compatible",
+    model: "test-model",
+    emit: () => {},
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    aiFetchFn: async (_url, init) => {
+      aiCalls++;
+      const prompt = JSON.parse(init.body).messages[1].content;
+      if (aiCalls === 1) {
+        return Response.json({
+          choices: [{ message: { content: JSON.stringify({ action: "answer_and_advance", answers: [{ questionGroupId: "Q1", answer: { type: "number", value: "four" } }] }) } }],
+        });
+      }
+      assert.match(prompt, /Answer rejected: invalid_numeric_answer/,
+        "the retry prompt must carry the rejection feedback");
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify({ action: "answer_and_advance", answers: [{ questionGroupId: "Q1", answer: { type: "number", value: 3 } }] }) } }],
+      });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.equal(aiCalls, 2, "expected exactly one bounded retry after the rejected answer");
+});

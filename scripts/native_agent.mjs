@@ -614,8 +614,16 @@ export async function runNativeAgent({
                 const newGroups = visibleQuestionGroups(dashNow).filter(g => !beforeGroupIds.has(g.questionGroupId));
 
                 if (newGroups.length > 0 && (!hasDialog || newGroups.some(g => g.options?.some(o => o.inDialog) || g.control?.inDialog))) {
-                  landedTab = currDash || { context: dashboardContext, url: dashNow.url };
-                  break;
+                  // A still-loading dashboard can surface transient groups mid-fetch;
+                  // only treat them as a landed questionnaire once the document settles.
+                  const ready = await client.evaluate("document.readyState", dashboardContext).catch(() => "complete");
+                  if (ready === "complete") {
+                    landedTab = currDash || { context: dashboardContext, url: dashNow.url };
+                    break;
+                  }
+                  // Waiting for the document is not spending the launch budget.
+                  launchDeadline = Math.max(launchDeadline, Date.now() + 5000);
+                  continue;
                 }
 
                 if (hasDialog) {
@@ -689,18 +697,25 @@ export async function runNativeAgent({
 
                   aiLaunchCalls++;
                   progress(`launch:${aiLaunchCalls}`);
-                  let decision = await requestAiDecision({
-                    providerConfig,
-                    harvest: launchHarvest,
-                    pageState: launchState,
-                    respondentProfile,
-                    allowConsent,
-                    launchMode: true,
-                    signal: activeSignal,
-                    timeoutMs: aiTimeoutMs,
-                    fetchFn: aiFetchFn,
-                    approvePayload,
-                  });
+                  let decision;
+                  try {
+                    decision = await requestAiDecision({
+                      providerConfig,
+                      harvest: launchHarvest,
+                      pageState: launchState,
+                      respondentProfile,
+                      allowConsent,
+                      launchMode: true,
+                      signal: activeSignal,
+                      timeoutMs: aiTimeoutMs,
+                      fetchFn: aiFetchFn,
+                      approvePayload,
+                    });
+                  } catch (err) {
+                    // A rejected typed answer during launch is model noise; keep polling.
+                    if (!/Invalid typed AI answer/.test(String(err?.message || ""))) throw err;
+                    continue;
+                  }
                   activeSignal.throwIfAborted();
 
                   if (decision.action === "stop_challenge") {
@@ -1033,7 +1048,7 @@ export async function runNativeAgent({
           const aiHarvest = visibleGroups.length !== (harvest.questionGroups || []).filter(g => g && g.isVisible !== false).length
             ? { ...harvest, questionGroups: visibleGroups }
             : harvest;
-          if (!decision) {
+          if (!decision) try {
             if (visibleGroups.length === 0 && ((harvest.nextButton && !harvest.nextButton.disabled) || fallbackActionControls.length > 0)) {
               // Pure interstitial or unknown launch screen — let AI verify and choose the confirm/proceed button.
               decision = await requestAiDecision({
@@ -1071,6 +1086,23 @@ export async function runNativeAgent({
               row.quit_reason = state.category || "unknown_page";
               return;
             }
+          } catch (err) {
+            // A rejected typed answer (e.g. a non-numeric value for a numeric field)
+            // is a model error, not a run error: feed it back and retry, bounded.
+            const msg = String(err?.message || "");
+            if (!/Invalid typed AI answer/.test(msg)) throw err;
+            const key = `${sigBefore}:typed`;
+            const n = (retryCounts.get(key) || 0) + 1;
+            retryCounts.set(key, n);
+            if (n > 2) {
+              row.stuck_question_index = row.questions_answered + 1;
+              row.final_state = "stuck_loop";
+              row.quit_reason = "F3";
+              return;
+            }
+            emitSafe({ ...base, event: "reasoning_retry", attempt: n, reason: "invalid_typed_answer" });
+            validationFeedback = `Answer rejected: ${msg.replace(/^Invalid typed AI answer \(([^)]+)\)$/, "$1")}. Re-answer that field with a valid value.`;
+            continue;
           }
 
           activeSignal.throwIfAborted();
