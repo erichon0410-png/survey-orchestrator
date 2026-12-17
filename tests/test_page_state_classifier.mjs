@@ -210,6 +210,16 @@ it("classifies quality-requirements callback and portal apology dialogs as scree
   );
 });
 
+it("recognizes a control-less redirect after the document has loaded", () => {
+  assert.equal(
+    classifyPageState(
+      { controls: [], diagnostics: { readyState: "complete", nativeFieldCount: 0 } },
+      { url: "https://partner.example/redirect", bodyText: "Please wait one more moment..." },
+    ).category,
+    "loading_interstitial",
+  );
+});
+
 describe("apology-modal-on-dashboard mask (S6 decision: stays as-is)", () => {
   it("keeps an on-dashboard apology modal as dashboard_return because the body-text gate is load-bearing", () => {
     // S4 found the Swagbucks apology modal is an overlay harvest does not expose as

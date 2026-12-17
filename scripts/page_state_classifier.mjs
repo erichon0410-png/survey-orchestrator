@@ -101,7 +101,8 @@ export function classifyPageState(harvest, meta = {}) {
     return { category: "active_questionnaire", confidence: 0.95, reason: `nativeFields=${nativeFields}, answerableControls=${answerable.length}` };
   }
 
-  if (readyState !== "complete" || (controls.length === 0 && nativeFields === 0 && readyState === "interactive")) {
+  if (readyState !== "complete" || (controls.length === 0 && nativeFields === 0 &&
+      /\b(?:please wait|one moment|redirecting|loading survey)\b/i.test(bodyText))) {
     return { category: "loading_interstitial", confidence: 0.7, reason: `readyState=${readyState}` };
   }
 

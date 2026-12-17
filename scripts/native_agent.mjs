@@ -924,8 +924,9 @@ export async function runNativeAgent({
           const emptyShell = (state.category === "unknown" || state.category === "error_page" ||
             state.category === "interstitial") && !visibleQuestionGroups(harvest).length &&
             !extractActionControls(harvest).length && (!harvest.nextButton || harvest.nextButton.disabled);
-          if ((state.category === "loading_interstitial" || emptyShell) && loadingPolls++ < 5) {
-            await wait(1000, activeSignal);
+          const loadingLimit = state.category === "loading_interstitial" ? 12 : 5;
+          if ((state.category === "loading_interstitial" || emptyShell) && loadingPolls++ < loadingLimit) {
+            await wait(state.category === "loading_interstitial" ? 1500 : 1000, activeSignal);
             continue;
           }
           loadingPolls = 0;

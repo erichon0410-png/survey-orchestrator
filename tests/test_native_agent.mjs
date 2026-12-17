@@ -2309,6 +2309,64 @@ for (const [authorized, reason] of [
   });
 }
 
+test("pre-existing validation error waits for disabled Continue POST instead of firing early retry, and loading interstitial waits past 5 polls", async t => {
+  const srv = http.createServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    if (req.url === "/q1") {
+      return res.end(`<!doctype html><html><body>
+        <p class="err">Please select an answer.</p>
+        <p>Choose your color</p>
+        <div id="opts"><span style="cursor:pointer;padding:8px">Blue</span><span style="cursor:pointer;padding:8px">Green</span></div>
+        <button id="cont" type="button" onclick="this.disabled=true; setTimeout(() => { location.href = '/loading'; }, 450)">Continue</button>
+      </body></html>`);
+    }
+    if (req.url === "/loading") {
+      return res.end(`<!doctype html><html><body><p>Please wait one more moment...</p></body></html>`);
+    }
+    res.end("404");
+  });
+  const origin = await listen(srv, t);
+  const viewer = await setupRealBrowserViewer(t, 3014, `${origin}/q1`);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "val-post-loading-"));
+  const retries = [];
+  let loadWaits = 0;
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014,
+    siteUrl: `${origin}/surveys`,
+    authorized: true,
+    dataDir,
+    ...viewer,
+    paceActions: false,
+    wait: async ms => {
+      if (ms === 1500) {
+        loadWaits++;
+        if (loadWaits === 7) {
+          await viewer.page.evaluate(() => { document.body.textContent = "Sorry, you do not qualify for this survey."; });
+        }
+        return;
+      }
+      await new Promise(r => setTimeout(r, ms));
+    },
+    provider: "openai-compatible",
+    model: "test-model",
+    emit: e => { if (e.event === "reasoning_retry") retries.push(e); },
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const snap = JSON.parse(prompt.split("<untrusted_page_data>\n")[1].split("\n</untrusted_page_data>")[0]);
+      const cont = snap.actionControls.find(c => c.label === "Continue");
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify({ action: "click_control", controlId: cont.ref, answers: [] }) } }],
+      });
+    },
+  }), { dir: logs, list: () => [] });
+  assert.equal(retries.length, 0, `expected no early validation retry during disabled POST: ${JSON.stringify(retries)}`);
+  assert.equal(loadWaits, 7);
+  assert.equal(summary.final_state, "quit_early", JSON.stringify(summary));
+  assert.equal(summary.quit_reason, "screenout_disqualification");
+});
+
 async function runTypedForm(t, fields, decide) {
   const posts = [];
   const server = http.createServer(async (req, res) => {
