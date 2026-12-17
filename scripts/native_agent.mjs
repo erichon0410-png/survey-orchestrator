@@ -20,7 +20,10 @@ import { redact } from "./redact.mjs";
 import { loadEarningsRates, recordBalance, balanceUnits, hasVerifiedTarget, emitSurveyCompletedMarker } from "./earnings_sync.mjs";
 import { captureBalance, loadEnvFiles } from "./survey_driver.mjs";
 import { loadVerifiedRespondentProfile, detectHumanInputGate, writeHumanInputRequest } from "./respondent_profile.mjs";
-import { resolveAiProviderConfig, requestAiDecision as requestModelDecision, resolveDecisionAnswers, extractActionControls } from "./native_ai_provider.mjs";
+import {
+  resolveAiProviderConfig, requestAiDecision as requestModelDecision, resolveDecisionAnswers,
+  extractActionControls, TypedAnswerError, typedAnswerFeedback,
+} from "./native_ai_provider.mjs";
 import { watchTurn } from "./native_harness.mjs";
 
 function sanitizeUrl(raw) {
@@ -746,7 +749,7 @@ export async function runNativeAgent({
                     });
                   } catch (err) {
                     // A rejected typed answer during launch is model noise; keep polling.
-                    if (!/Invalid typed AI answer/.test(String(err?.message || ""))) throw err;
+                    if (!(err instanceof TypedAnswerError)) throw err;
                     continue;
                   }
                   activeSignal.throwIfAborted();
@@ -1120,8 +1123,7 @@ export async function runNativeAgent({
           } catch (err) {
             // A rejected typed answer (e.g. a non-numeric value for a numeric field)
             // is a model error, not a run error: feed it back and retry, bounded.
-            const msg = String(err?.message || "");
-            if (!/Invalid typed AI answer/.test(msg)) throw err;
+            if (!(err instanceof TypedAnswerError)) throw err;
             const key = `${sigBefore}:typed`;
             const n = (retryCounts.get(key) || 0) + 1;
             retryCounts.set(key, n);
@@ -1132,7 +1134,7 @@ export async function runNativeAgent({
               return;
             }
             emitSafe({ ...base, event: "reasoning_retry", attempt: n, reason: "invalid_typed_answer" });
-            validationFeedback = `Answer rejected: ${msg.replace(/^Invalid typed AI answer \(([^)]+)\)$/, "$1")}. Re-answer that field with a valid value.`;
+            validationFeedback = err.feedback;
             continue;
           }
 
@@ -1245,6 +1247,11 @@ export async function runNativeAgent({
             if (!execRes?.verified) {
               // Browser errors can contain stack traces and local paths.
               validationFeedback = "Answer verification failed. Recheck the incomplete controls.";
+              if (execRes?.reason === "verification_failed:browser_validation") {
+                // Change handlers can tighten the field bounds while typing.
+                const fresh = execRes.harvested?.questionGroups?.find(g => g.questionGroupId === questionGroupId);
+                validationFeedback = typedAnswerFeedback("browser_validation", fresh || group, `Q${visibleGroups.indexOf(group) + 1}`);
+              }
               const vCount = (retryCounts.get(`${sigBefore}:verify`) || 0) + 1;
               retryCounts.set(`${sigBefore}:verify`, vCount);
               if (vCount <= 2) {

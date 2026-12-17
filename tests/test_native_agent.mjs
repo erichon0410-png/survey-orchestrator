@@ -2308,3 +2308,90 @@ for (const [authorized, reason] of [
     assert.equal(summary.quit_reason, reason, JSON.stringify(summary));
   });
 }
+
+async function runTypedForm(t, fields, decide) {
+  const posts = [];
+  const server = http.createServer(async (req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    if (req.method === "POST") {
+      let body = "";
+      for await (const part of req) body += part;
+      posts.push(body);
+      return res.end("<main>Thank you for completing the survey!</main>");
+    }
+    res.end(`<main><form method="POST" action="/submit">
+      ${fields}
+      <button type="submit">Submit Survey</button></form></main>`);
+  });
+  const siteUrl = await listen(server, t) + "/question";
+  const viewer = await setupRealBrowserViewer(t, 3014, siteUrl);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "field-retries-"));
+  const feedback = [], retries = [];
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014, siteUrl, authorized: true, dataDir, ...viewer, paceActions: false,
+    provider: "openai-compatible", model: "test-model",
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    emit: e => { if (e.event === "reasoning_retry") retries.push(e.reason); },
+    aiFetchFn: async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const prefix = prompt.split("<untrusted_page_data>")[0];
+      feedback.push(prefix);
+      const answers = decide(feedback);
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ action: "answer_and_advance", answers }) } }] });
+    },
+  }), { dir: logs, list: () => [] });
+  return { summary, posts, feedback, retries };
+}
+
+test("typed retries identify the failing field, bounds and pattern before resubmission", async t => {
+  const fields = `
+      <label>How many visits?<input type="number" id="visits" name="visits" min="2" max="8" step="2" required></label>
+      <label>Which two letters?<input type="text" id="letters" name="letters" pattern="[A-Z]{2}" required></label>`;
+  const { summary, posts, feedback, retries } = await runTypedForm(t, fields, prompts => {
+    const knowsBounds = prompts.some(line => line.includes("Q1") && line.includes('"max":8'));
+    const knowsPattern = prompts.at(-1).includes("Q2") && prompts.at(-1).includes("[A-Z]{2}");
+    return [
+      { questionGroupId: "Q1", answer: { type: "number", value: knowsBounds ? 4 : 12 } },
+      { questionGroupId: "Q2", answer: { type: "text", value: knowsPattern ? "AB" : "bad" } },
+    ];
+  });
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.deepEqual(retries, ["invalid_typed_answer", "invalid_typed_answer"]);
+  assert.match(feedback[1], /numeric_constraints.*Q1.*number.*"min":2.*"max":8.*"step":2/);
+  assert.match(feedback[2], /text_pattern_constraints.*Q2.*text.*\[A-Z\]\{2\}/);
+  assert.deepEqual(posts, ["visits=4&letters=AB"]);
+});
+
+test("persistent wrong answer types stop after two retries without submitting", async t => {
+  const fields = '<label>How many visits?<input type="number" min="1" required></label>';
+  const { summary, posts, feedback, retries } = await runTypedForm(t, fields, () => [
+    { questionGroupId: "Q1", answer: { type: "single", optionId: "not-a-number" } },
+  ]);
+  assert.equal(summary.final_state, "stuck_loop");
+  assert.equal(summary.quit_reason, "F3");
+  assert.equal(summary.stuck_question_index, 1);
+  assert.deepEqual(retries, ["invalid_typed_answer", "invalid_typed_answer"]);
+  assert.equal(feedback.length, 3);
+  assert.match(feedback[2], /invalid_numeric_answer.*Q1.*number.*"min":1.*"step":1/);
+  assert.deepEqual(posts, []);
+});
+
+test("browser validation reports updated bounds and the binary choice clicks its rendered label once", async t => {
+  const fields = `
+      <label>How many visits?<input name="visits" type="number" min="1" max="20" oninput="this.max=5"></label>
+      <fieldset><legend>Did you enjoy the visit?</legend>
+        <div><input hidden type="radio" id="yes" name="enjoy" value="yes">
+          <label for="yes" style="display:contents"><span style="display:block;width:100px;padding:10px"
+            onpointerdown="document.getElementById('hits').value++">Yes</span></label></div>
+        <div><input hidden type="radio" id="no" name="enjoy" value="no"><label for="no">No</label></div>
+      </fieldset>
+      <input type="hidden" id="hits" name="hits" value="0">`;
+  const { summary, posts, feedback, retries } = await runTypedForm(t, fields, prompts => [
+    { questionGroupId: "Q1", answer: { type: "number", value: prompts.length === 1 ? 10 : 3 } },
+    { questionGroupId: "Q2", answer: { type: "single", optionId: "O1" } },
+  ]);
+  assert.equal(summary.final_state, "complete", JSON.stringify(summary));
+  assert.deepEqual(retries, ["answer_verification_failed"]);
+  assert.match(feedback[1], /browser_validation.*Q1.*"max":5/);
+  assert.deepEqual(posts, ["visits=3&enjoy=yes&hits=1"]);
+});

@@ -1,5 +1,5 @@
 import { harvestControls } from './harvest_controls.mjs';
-import { calculateJitter, stealthClick } from './stealth_mouse.mjs';
+import { calculateJitter, sampleClickOffset, stealthClick } from './stealth_mouse.mjs';
 import { browserActions } from './bidi_control.mjs';
 import { answerMatchesState, validateTypedAnswer } from './control_answers.mjs';
 
@@ -41,6 +41,7 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
     // now: cached selectors, labels and coordinates can point at another question.
     const resolved = await actions.evaluate(`(() => {
       const id = ${JSON.stringify(id)};
+      const offset = ${JSON.stringify(sampleClickOffset(options.jitterFactor ?? 0.4))};
       const cached = ${JSON.stringify({ id:control.id, selector:control.selector, x:control.x, y:control.y })};
       const diagnostics = { idFound:false, selectorMatches:0, labelMatches:0, coordinateHit:null,
         inFrame:window !== window.top, iframeCount:document.querySelectorAll('iframe').length };
@@ -68,16 +69,19 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
         label.htmlFor === id || (cached.id && label.htmlFor === cached.id));
       diagnostics.labelMatches = labels.length;
       if (!el) el = labels.map(label => label.control).find(sameIdentity);
-      let coordinateFallback = false;
-      if (!el && Number.isFinite(cached.x) && Number.isFinite(cached.y)
-          && cached.x >= 0 && cached.y >= 0 && cached.x < innerWidth && cached.y < innerHeight) {
-        const hit = document.elementFromPoint(cached.x, cached.y);
+      const cachedHit = () => {
+        const { x, y } = cached;
+        if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+        const hit = document.elementFromPoint(x, y);
         diagnostics.coordinateHit = hit?.tagName || null;
+        return hit;
+      };
+      const coordinateFallback = !el;
+      if (coordinateFallback) {
+        const hit = cachedHit();
+        const choice = hit?.closest('input, [role="checkbox"], [role="radio"]');
         const label = hit?.closest('label');
-        const candidates = [hit, label?.control, hit?.closest('input, [role="checkbox"], [role="radio"]'),
-          ...Array.from(hit?.querySelectorAll('input, [role="checkbox"], [role="radio"]') || [])];
-        el = candidates.find(sameIdentity);
-        coordinateFallback = !!el;
+        el = [hit, choice, label?.control].find(sameIdentity);
       }
       if (!el) return fail('option_target_not_found');
       if (el.disabled || el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') {
@@ -88,30 +92,64 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
       if (checked === ${JSON.stringify(desired)}) return { ok:true, checked, coordinateFallback, diagnostics };
       // Never click stale coordinates blindly: the hit must still resolve to the
       // canonical choice and pass live disabled/checked checks above.
-      if (coordinateFallback) return { ok:true, checked, coordinateFallback, diagnostics,
-        box:{ x:cached.x, y:cached.y, w:0, h:0, isCenter:true } };
-      const visible = node => {
-        const r = node.getBoundingClientRect();
-        const style = getComputedStyle(node);
-        return r.width > 0 && r.height > 0 && style.display !== 'none'
-          && style.visibility !== 'hidden' && style.opacity !== '0';
+      const point = (x, y, fallback = false) => ({ ok:true, checked, coordinateFallback:fallback, diagnostics,
+        target:{ x, y } });
+      const associated = new Set([...(el.labels || []), ...labels, el.closest('label')].filter(
+        label => label && (!label.control || label.control === el)));
+      const wrapper = el.closest(".clickableCell, .fir-choice, [class*='option'], [class*='choice'], [class*='item'], [class*='card-outer']");
+      const singleWrapper = wrapper && wrapper.querySelectorAll('input, [role="radio"], [role="checkbox"]').length === 1 ? wrapper : null;
+      const ownsHit = hit => {
+        if (!hit || !el.isConnected) return false;
+        if (hit === el || el.contains(hit)) return true;
+        if (hit.closest('button, a, input, select, textarea')) return false;
+        const label = hit.closest('label');
+        return label ? associated.has(label) && (!label.control || label.control === el) : singleWrapper?.contains(hit);
       };
-      let target = el;
+      if (coordinateFallback && ownsHit(cachedHit())) return point(cached.x, cached.y, true);
+      const visible = node => {
+        const style = getComputedStyle(node);
+        return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+      };
+      const scroll = node => node.scrollIntoView({ behavior:'instant', block:'center', inline:'center' });
+      const measure = rect => {
+        const left = Math.max(0, rect.left), top = Math.max(0, rect.top);
+        const right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
+        if (right <= left || bottom <= top) return null;
+        const cx = (left + right) / 2, cy = (top + bottom) / 2;
+        const x = Math.round(cx + offset.x * (right - left));
+        const y = Math.round(cy + offset.y * (bottom - top));
+        if (ownsHit(document.elementFromPoint(x, y))) return point(x, y);
+        const centerX = Math.round(cx), centerY = Math.round(cy);
+        return ownsHit(document.elementFromPoint(centerX, centerY)) ? point(centerX, centerY) : null;
+      };
       const initial = el.getBoundingClientRect();
-      // Styled native choices may be offscreen, transparent, or 1px wide. Their
-      // live label/container is the pointer target, not the hidden input's box.
-      if (!visible(el) || initial.width <= 10 || initial.height <= 10 || initial.left < 0 || initial.top < 0) {
-        const candidates = [...(el.labels || []), ...labels, el.closest("label, .clickableCell, .fir-choice, [class*='option'], [class*='choice'], [class*='item'], [class*='card-outer']")];
-        target = candidates.find(node => node && visible(node)) || el;
+      const styled = !visible(el) || initial.width <= 10 || initial.height <= 10 || initial.left < 0 || initial.top < 0;
+      const targets = styled ? [...associated, el] : [el, ...associated];
+      if (singleWrapper && singleWrapper !== el) targets.push(singleWrapper);
+      for (const target of targets) {
+        if (!visible(target)) continue;
+        scroll(target);
+        if (!el.isConnected || !target.isConnected) return fail('option_target_not_found');
+        const measured = measure(target.getBoundingClientRect());
+        if (measured) return measured;
+        if (!associated.has(target)) continue;
+        // A display:contents or zero-sized label can paint its text/children
+        // without a box. Measure the rendered fragments after scrolling.
+        for (const child of target.children) {
+          if (child === el || !visible(child)) continue;
+          scroll(child);
+          const fragment = measure(child.getBoundingClientRect());
+          if (fragment) return fragment;
+        }
+        const range = document.createRange();
+        range.selectNodeContents(target);
+        for (const rect of range.getClientRects()) {
+          const fragment = measure(rect);
+          if (fragment) return fragment;
+        }
       }
-      if (!visible(target)) return fail('option_target_not_visible');
-      target.scrollIntoView({ behavior:'instant', block:'center', inline:'center' });
-      if (!el.isConnected || !target.isConnected) return fail('option_target_not_found');
-      const r = target.getBoundingClientRect();
-      const left = Math.max(0, r.left), top = Math.max(0, r.top);
-      const right = Math.min(innerWidth, r.right), bottom = Math.min(innerHeight, r.bottom);
-      if (right <= left || bottom <= top) return fail('option_target_not_visible');
-      return { ok:true, checked, box:{ x:left, y:top, w:right - left, h:bottom - top, isCenter:false } };
+      if (ownsHit(cachedHit())) return point(cached.x, cached.y, true);
+      return fail('option_target_not_visible');
     })()`);
     if (!resolved?.ok || resolved.coordinateFallback) {
       (options.logFn || console.log)(`[typed-controls] ${resolved?.coordinateFallback ? 'coordinate_fallback' : 'resolution_failed'} ${JSON.stringify({
@@ -123,8 +161,7 @@ export async function executeTypedAnswer(client, group, answer, options = {}) {
     // Bare viewport points bypass stealthClick's fuzzy label/elementFromPoint
     // retargeting. Keep the trusted pointer path and verify framework state below.
     if (resolved.checked !== desired) {
-      const target = calculateJitter(resolved.box, options.jitterFactor ?? 0.4);
-      await stealthClick(client, target, { ...options, context });
+      await stealthClick(client, resolved.target, { ...options, context });
     }
     await readBack(context);
     const observed = find(unit)?.options.find(o => o.optionId === id);

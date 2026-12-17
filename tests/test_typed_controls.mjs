@@ -960,3 +960,54 @@ test('numeric answers coerce finite numeric strings and still reject non-numeric
   const wrongType = { type: 'single', optionId: 'o1' };
   assert.equal(validateTypedAnswer(group, wrongType), 'invalid_numeric_answer');
 });
+
+test('typed binary choice measures an offscreen label child when the label has no box', async () => {
+  const h = await load(`<fieldset><legend>Choose Yes or No</legend>
+    <div><input hidden id="a:yes" name="pick" type="radio">
+      <label for="a:yes" style="display:contents"><span style="display:block;width:120px;padding:12px">Yes</span></label></div>
+    <div><input hidden id="no" name="pick" type="radio"><label for="no">No</label></div>
+  </fieldset>`);
+  const group = groupFor(h, 'single_choice');
+  const yes = group.options.find(o => o.optionId === 'a:yes');
+  Object.assign(yes, { selector:'#stale', x:null, y:null });
+  await page.evaluate(() => {
+    document.querySelector('fieldset').style.marginTop = '180vh';
+    window.hits = [];
+    document.onpointerdown = e => window.hits.push(e.target.textContent);
+  });
+  const result = await runner.executeTypedAnswer(client, group, { type:'single', optionId:yes.optionId }, opts);
+  assert.equal(result.verified, true, result.reason);
+  assert.deepEqual(await page.evaluate(() => window.hits), ['Yes']);
+  assert.equal(await page.isChecked('#no'), false);
+});
+
+test('a hidden choice cannot use stale coordinates over another visible label', async () => {
+  const h = await load(choicePage);
+  const group = groupFor(h, 'single_choice');
+  const [first, second] = group.options;
+  Object.assign(first, { x:second.x, y:second.y, selector:'#stale' });
+  await page.evaluate(() => {
+    document.querySelector('#male').closest('label').style.display = 'none';
+    window.hits = [];
+    document.onpointerdown = e => window.hits.push(e.target.id);
+  });
+  const result = await runner.executeTypedAnswer(client, group, { type:'single', optionId:first.optionId }, opts);
+  assert.equal(result.verified, false);
+  assert.equal(result.reason, 'option_target_not_visible');
+  assert.deepEqual(await page.evaluate(() => window.hits), []);
+});
+
+test('a known hidden input can use a guarded point on its boxless label', async () => {
+  const h = await load(`<style>label::before { content:"Yes"; display:block; width:120px; padding:12px; }</style>
+    <fieldset><legend>Pick a value</legend><div>
+      <input id="pick" type="checkbox" hidden><label for="pick" style="display:contents"></label>
+    </div></fieldset>`);
+  const group = groupFor(h, 'multi_choice');
+  const labelPoint = await page.locator('fieldset div').boundingBox();
+  Object.assign(group.options[0], { selector:'#gone', x:labelPoint.x + 15, y:labelPoint.y + 15 });
+  const logs = [];
+  const result = await runner.executeTypedAnswer(client, group, { type:'set', optionIds:['pick'] },
+    { ...opts, logFn:line => logs.push(line) });
+  assert.equal(result.verified, true, result.reason);
+  assert.ok(logs.some(line => line.includes('coordinate_fallback') && line.includes('"idFound":true')));
+});

@@ -439,6 +439,32 @@ function resolveOptionId(options, rawId) {
   return null;
 }
 
+// Keep page values and rejected answers out of exceptions and logs. Q refs
+// follow the same visible-group order as sanitizePageForAi.
+export class TypedAnswerError extends Error {
+  constructor(reason, group, ref) {
+    super(`Invalid typed AI answer (${reason})`);
+    this.feedback = typedAnswerFeedback(reason, group, ref);
+  }
+}
+
+export function typedAnswerFeedback(reason, group, ref) {
+  const kind = group.semanticType;
+  const type = group.multiple ? "set" : {
+    numeric: "number", rating: "number", slider: "number", date: "text", text: "text",
+    single_choice: "single", dropdown: "single", multi_choice: "set", matrix: "rowMapping",
+  }[kind];
+  const limits = group.validationConstraints || {};
+  const constraints = {};
+  for (const key of ["min", "max", "step", "minLength", "maxLength", "minSelections", "maxSelections", "required", "pattern"]) {
+    if (limits[key] != null && limits[key] !== false) constraints[key] = limits[key];
+  }
+  if (kind === "numeric" || kind === "slider") constraints.step ??= 1;
+  if (kind === "rating") constraints.levels = (group.options || []).filter(o => !o.disabled).map(o => o.numericValue);
+  if (kind === "text" || kind === "date") constraints.inputType = group.options?.[0]?.type;
+  return `Answer rejected: ${reason} for ${ref}. Use type "${type}" for ${kind}. Follow these field constraints: ${JSON.stringify(constraints)}`;
+}
+
 /**
  * Resolve and strictly validate typed answer entries against freshly harvested questionGroups.
  */
@@ -476,13 +502,14 @@ export function resolveDecisionAnswers(rawAnswers, harvest) {
 
     let answer = rawAnswer;
     // Resolve option refs (O1/O2 or exact optionId) and reject ambiguous duplicate labels.
-    if (answer?.type === "single") {
+    const scalar = ["numeric", "slider", "rating", "text", "date"].includes(group.semanticType);
+    if (!scalar && answer?.type === "single") {
       const resolvedId = resolveOptionId(group.options, answer.optionId);
       if (!resolvedId) {
         throw new Error(`Missing or ambiguous target option: ${String(answer.optionId)}`);
       }
       answer = { ...answer, optionId: resolvedId };
-    } else if (answer?.type === "set") {
+    } else if (!scalar && answer?.type === "set") {
       const resolvedIds = [];
       for (const id of answer.optionIds || []) {
         const resolvedId = resolveOptionId(group.options, id);
@@ -514,7 +541,7 @@ export function resolveDecisionAnswers(rawAnswers, harvest) {
 
     const validationError = validateTypedAnswer(group, answer);
     if (validationError) {
-      throw new Error(`Invalid typed AI answer (${validationError})`);
+      throw new TypedAnswerError(validationError, group, `Q${visibleGroups.indexOf(group) + 1}`);
     }
     validatedAnswers.push({ questionGroupId, answer });
   }

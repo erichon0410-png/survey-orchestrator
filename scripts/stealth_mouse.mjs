@@ -21,28 +21,23 @@ function cubicBezier(p0, p1, p2, p3, t) {
   };
 }
 
-/**
- * Calculates a target coordinate dispersed inside the inner bounding box.
- */
-export function calculateJitter(box, jitterFactor = 0.4) {
-  const cx = box.isCenter ? box.x : (box.x + box.w / 2);
-  const cy = box.isCenter ? box.y : (box.y + box.h / 2);
-  const maxOffsetX = (box.w * jitterFactor) / 2;
-  const maxOffsetY = (box.h * jitterFactor) / 2;
-
+// Sample relative offsets so a freshly measured DOM box can be hit-tested
+// at the intended point in the same browser evaluation.
+export function sampleClickOffset(jitterFactor = 0.4) {
   // Box-Muller normal distribution approximation clamped to ±1
   const u1 = Math.max(1e-6, Math.random());
   const u2 = Math.random();
   const randStdNormal = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
   const clampedNormal = Math.max(-1, Math.min(1, randStdNormal / 2.5));
 
-  const offsetX = clampedNormal * maxOffsetX;
-  const offsetY = (Math.random() * 2 - 1) * maxOffsetY;
+  return { x: clampedNormal * jitterFactor / 2, y: (Math.random() * 2 - 1) * jitterFactor / 2 };
+}
 
-  return {
-    x: Math.round(cx + offsetX),
-    y: Math.round(cy + offsetY),
-  };
+export function calculateJitter(box, jitterFactor = 0.4) {
+  const offset = sampleClickOffset(jitterFactor);
+  const cx = box.isCenter ? box.x : (box.x + box.w / 2);
+  const cy = box.isCenter ? box.y : (box.y + box.h / 2);
+  return { x: Math.round(cx + offset.x * box.w), y: Math.round(cy + offset.y * box.h) };
 }
 
 /**
