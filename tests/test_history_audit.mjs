@@ -1,0 +1,12 @@
+import {reports} from "./lib/isolated_data.mjs";
+import fs from "node:fs";
+import assert from "node:assert/strict";
+import {auditFile} from "../scripts/audit_history.mjs";
+const file=reports+"/sample";
+const sample=[{note:"daily_sync",account:"a",balance_usd:5},{account:"_test:drop@example.com",platform:"_test",port:9998,balance_usd:3},{account:"a",balance_usd:6}].map(v=>JSON.stringify(v)).join("\n")+"\nmalformed";
+fs.writeFileSync(file,sample);
+const result=auditFile(file);
+assert.deepEqual(result.rows,[4,3]);
+assert.deepEqual(result.latestBalanceCents,[900,600]);
+assert.equal(result.candidates[0].line,2);
+assert.equal(fs.readFileSync(file,"utf8"),sample);
