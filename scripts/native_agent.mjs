@@ -89,8 +89,10 @@ function findLaunchControl(harvest, siteConfig = null) {
   const controls = (harvest?.controls || []).filter(c => !c.obscured);
   const dash = findDashboardAction(controls, siteConfig?.cardClassRegex ? { cardClassRegex: siteConfig.cardClassRegex } : {});
   if (dash) return dash;
+  // Scored cards have already been filtered for profile prompts and disabled
+  // offers. Their accessible name alone must not reintroduce a rejected card.
   const generic = controls.find(c =>
-    !c.disabled &&
+    !c.disabled && !c.cardText &&
     ((siteConfig?.cardClassRegex && (siteConfig.cardClassRegex.test(String(c.className || "")) || siteConfig.cardClassRegex.test(String(c.selector || "")))) ||
       /(?:survey[-_]?card|card_card|start[-_]?survey)/i.test(String(c.selector || "")) ||
       /(?:^|\b)(?:start|take|try|begin|launch)(?:\s+this)?\s+(?:survey|study)\b/i.test(String(c.label || "").trim()) ||

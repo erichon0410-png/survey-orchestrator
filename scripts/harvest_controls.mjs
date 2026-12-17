@@ -157,7 +157,23 @@ export function getHarvestScript({ explore = false } = {}) {
 
     const surveyCard = tag === "a" && el.pathname === "/survey-click/v2" && el.origin === location.origin
       ? el.closest('[class*="surveyCardWrapper"]') : null;
-    const label = surveyCard ? surveyCard.innerText.trim().slice(0,120) : getLabel(el);
+    // Keep card details separate from the accessible action name. Surrounding
+    // text such as "Continue reading" must never create a forward control.
+    let cardText = "";
+    if (!surveyCard && (tag === "a" || tag === "button") && !(el.innerText || "").trim()) {
+      for (let p = el.parentElement, d = 0; p && p !== document.body && d < 2; p = p.parentElement, d++) {
+        const pr = p.getBoundingClientRect();
+        if (pr.width <= 0 || pr.width > 700 || pr.height <= 0 || pr.height > 320) continue;
+        if (rect.width < pr.width * 0.7 || rect.height < pr.height * 0.7) continue;
+        if (p.querySelectorAll('a,button,[role="button"],[role="link"]').length !== 1) break;
+        const txt = (p.innerText || "").replace(/\\s+/g, " ").trim();
+        if (txt.length <= 160 && /\\b\\d+\\s*min\\b/i.test(txt) && /\\b\\d+\\s*(?:sb|pts)\\b/i.test(txt)) {
+          cardText = txt;
+          break;
+        }
+      }
+    }
+    const label = surveyCard ? surveyCard.innerText.trim().slice(0, 120) : getLabel(el);
     const checked = !!el.checked || el.getAttribute("aria-checked") === "true" || (typeof el.className === "string" && (el.className.includes("answerClick") || el.className.includes("cf-selected") || el.className.includes("answer--click")));
     const value = el.value || "";
     const disabled = el.disabled || el.getAttribute("aria-disabled") === "true";
@@ -231,6 +247,7 @@ export function getHarvestScript({ explore = false } = {}) {
       ...(inNav ? { inNav: true } : {}),
       ...(obscured ? { obscured: true } : {}),
       ...(surveyCard ? { surveyCardLink:true } : {}),
+      ...(cardText ? { cardText } : {}),
       disabled: !!disabled,
     };
     visibleControls.push(control);

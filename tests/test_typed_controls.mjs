@@ -961,6 +961,38 @@ test('numeric answers coerce finite numeric strings and still reject non-numeric
   assert.equal(validateTypedAnswer(group, wrongType), 'invalid_numeric_answer');
 });
 
+test('harvester extracts container copy for stretched-link survey cards with empty anchors', async () => {
+  const { findDashboardAction } = await import('../scripts/dashboard_launcher.mjs');
+  await page.setContent(`
+    <header style="height:80px">Surveys</header>
+    <ul style="list-style:none">
+      <li>
+        <div style="position:relative;width:280px;height:90px">
+          <div><p>12 min</p><p>85 SB</p></div>
+          <a aria-label="Take survey" href="/survey-click/v2?projectid=99" style="position:absolute;inset:0;display:flex"></a>
+        </div>
+      </li>
+      <li>
+        <div style="position:relative;width:280px;height:90px">
+          <div><p>1 min</p><p>2 SB Complete your profile</p></div>
+          <a aria-label="Take survey" href="/survey-click/v2?projectid=1" style="position:absolute;inset:0;display:flex"></a>
+        </div>
+      </li>
+    </ul>
+  `);
+  const harvested = await page.evaluate(getHarvestScript());
+  const links = harvested.controls.filter(c => c.tag === 'a');
+  assert.equal(links.length, 2);
+  assert.equal(links[0].label, 'Take survey');
+  assert.match(links[0].cardText, /12 min/);
+  assert.match(links[0].cardText, /85 SB/);
+  const chosen = findDashboardAction(harvested.controls);
+  assert.equal(chosen?.type, 'survey_card');
+  assert.match(chosen?.label || '', /85 SB/);
+  assert.equal(chosen.target, links[0]);
+  assert.equal(findDashboardAction([links[1]]), null);
+});
+
 test('typed binary choice measures an offscreen label child when the label has no box', async () => {
   const h = await load(`<fieldset><legend>Choose Yes or No</legend>
     <div><input hidden id="a:yes" name="pick" type="radio">
@@ -1010,4 +1042,20 @@ test('a known hidden input can use a guarded point on its boxless label', async 
     { ...opts, logFn:line => logs.push(line) });
   assert.equal(result.verified, true, result.reason);
   assert.ok(logs.some(line => line.includes('coordinate_fallback') && line.includes('"idFound":true')));
+});
+
+test('stretched informational controls do not steal forward navigation from Next', async () => {
+  for (const tag of ['button', 'a']) {
+    const h = await load(`<main>
+      <div style="position:relative;width:220px;height:80px">
+        <p>Continue reading</p>
+        <${tag} aria-label="More information" style="position:absolute;inset:0"></${tag}>
+      </div>
+      <button id="real">Next</button>
+    </main>`);
+    assert.equal(h.nextButton?.selector, '#real');
+    const info = h.controls.find(c => c.label === 'More information');
+    assert.ok(info);
+    assert.equal(info.isSubmitOrNext, false);
+  }
 });

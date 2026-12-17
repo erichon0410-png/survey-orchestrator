@@ -14,7 +14,7 @@ export function findDashboardAction(controls = [], {refresh_cta=0,sort_tab=0,car
 
   // 1. Active Modal Start Buttons (Highest Priority when survey launch modal is open)
   const startModalBtn = controls.find((c) => {
-    if (c.disabled || c.obscured) return false;
+    if (c.disabled || c.obscured || c.cardText) return false;
     const lbl = String(c.label || c.text || "").trim();
     return /^(start survey|take survey|try this survey|start|take this survey|start next survey)$/i.test(lbl) ||
            /start-survey-cta/i.test(c.className || "");
@@ -48,10 +48,11 @@ export function findDashboardAction(controls = [], {refresh_cta=0,sort_tab=0,car
 
   // 2. Survey Cards (Priority: launch available survey). cardClassRegex lets an
   // external dashboard declare its own card selector instead of Swagbucks/SurveyJunkie classes.
+  const cardDescription = c => [c.cardText, c.label || c.text].filter(Boolean).join(" · ").trim();
   const surveyCards = controls.filter((c) => {
     const cls = String(c.className || "");
     const sel = String(c.selector || "");
-    const lbl = String(c.label || c.text || "").trim();
+    const lbl = cardDescription(c);
     const isCard = cardClassRegex instanceof RegExp
       ? (cardClassRegex.test(cls) || cardClassRegex.test(sel))
       : /card_card|survey-card|surveyCard|survey-item/i.test(cls);
@@ -81,7 +82,7 @@ export function findDashboardAction(controls = [], {refresh_cta=0,sort_tab=0,car
     // Score cards: prefer good SB/min ratio and reasonable duration (5 to 25 mins)
     surveyCards.sort((a, b) => {
       const scoreCard = (c) => {
-        const lbl = String(c.label || c.text || "");
+        const lbl = cardDescription(c);
         const sbM = lbl.match(/(\d+)\s*(?:sb|pts)/i);
         const minM = lbl.match(/(\d+)\s*min/i);
         const sb = sbM ? parseInt(sbM[1], 10) : 10;
@@ -103,7 +104,7 @@ export function findDashboardAction(controls = [], {refresh_cta=0,sort_tab=0,car
     return {
       type: "survey_card",
       target: chosen,
-      label: chosen.label || chosen.text || "Survey Card",
+      label: cardDescription(chosen) || "Survey Card",
     };
   }
 

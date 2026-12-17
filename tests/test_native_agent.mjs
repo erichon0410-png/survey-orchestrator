@@ -2475,3 +2475,26 @@ test("technical errors stop before inference or a return-button click", async t 
   assert.deepEqual(clicks, []);
   assert.equal(await viewer.page.evaluate(() => !!window.clicked), false);
 });
+
+test("a rejected profile card cannot relaunch through its Take survey label", async t => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end(`<header style="height:90px">Available surveys</header>
+      <div style="position:relative;width:220px;height:80px">
+        <p>12 min 85 SB Complete your profile</p>
+        <a href="/profile" style="position:absolute;inset:0" aria-label="Take survey"></a>
+      </div>`);
+  });
+  const siteUrl = await listen(server, t) + "/surveys";
+  const viewer = await setupRealBrowserViewer(t, 3014, siteUrl);
+  const dataDir = fs.mkdtempSync(path.join(dataRoot, "profile-card-"));
+  const clicks = [];
+  const summary = await withOwners([3014], () => runNativeAgent({
+    port: 3014, siteUrl, dataDir, ...viewer, paceActions: false,
+    provider: "openai-compatible", model: "test-model", aiFetchFn: assert.fail,
+    env: { ...process.env, SURVEY_AI_BASE_URL: "http://127.0.0.1:8080", SURVEY_DATA_DIR: dataDir },
+    emit: e => { if (e.record?.startsWith("ACTION: click")) clicks.push(e.record); },
+  }), { dir: logs, list: () => [] });
+  assert.deepEqual(clicks, []);
+  assert.equal(summary.quit_reason, "no_available_surveys", JSON.stringify(summary));
+});
